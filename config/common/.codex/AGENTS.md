@@ -56,6 +56,12 @@
 
 - Prefer simpler solutions and lower complexity by default unless there is a clear, measurable need for additional complexity.
 
+## Complexity Estimates
+
+- When asked about complexity or feasibility, identify the affected components and estimate how much code would change. Ground rough sizes in comparable code or diffs where possible, separating production code from tests and configuration.
+- Explain how the change fits the current architecture, what can be reused, and whether it requires changes to shared interfaces or trust boundaries.
+- Do not give time or staffing estimates (including engineer-weeks) unless explicitly asked for them.
+
 ## Environment Conventions
 
 - Prefer `rg` / `rg --files` for searching.
