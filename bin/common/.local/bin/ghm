@@ -44,8 +44,21 @@ offer_rebase() {
   esac
 }
 
+usage='Usage: ghm [--admin]'
+case "$#:${1:-}" in
+0: | 1:--admin) ;;
+1:-h | 1:--help)
+  echo "$usage"
+  exit 0
+  ;;
+*)
+  echo "$usage" >&2
+  exit 1
+  ;;
+esac
+
 if is_linked_worktree; then
-  gh pr merge --admin --squash
+  gh pr merge --squash "$@"
 
   printf "Run 'wt rm' to remove this worktree and branch? [y/N] "
   read -r answer
@@ -60,5 +73,5 @@ if is_linked_worktree; then
     ;;
   esac
 else
-  gh pr merge --admin --delete-branch --squash
+  gh pr merge --delete-branch --squash "$@"
 fi
