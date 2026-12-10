@@ -2,6 +2,19 @@
 
 set -eu -o pipefail
 
+usage='Usage: ghp [--draft]'
+case "$#:${1:-}" in
+0: | 1:--draft) ;;
+1:-h | 1:--help)
+  echo "$usage"
+  exit 0
+  ;;
+*)
+  echo "$usage" >&2
+  exit 1
+  ;;
+esac
+
 BASE=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD | sed 's@^origin/@@')
 HEAD=$(git branch --show-current)
 
@@ -36,5 +49,5 @@ ensure_pushed() {
 
 ensure_pushed
 
-gh pr create --base="$BASE" --head="$HEAD" --fill
+gh pr create --base="$BASE" --head="$HEAD" --fill "$@"
 gh pr view "$HEAD" --web
