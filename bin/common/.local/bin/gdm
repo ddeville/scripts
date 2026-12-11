@@ -1,0 +1,27 @@
+#!/bin/bash
+
+set -eu -o pipefail
+
+die() {
+  echo "$*" >&2
+  exit 1
+}
+
+[[ $# == 0 ]] || die 'Usage: gdm'
+cd "$(git rev-parse --show-toplevel)"
+
+branch=$(git branch --show-current)
+[[ -n $branch ]] || die 'No branch checked out.'
+
+default=$(git symbolic-ref --quiet refs/remotes/origin/HEAD) || die 'Cannot determine the default branch from origin/HEAD.'
+default=${default#refs/remotes/origin/}
+[[ $branch != "$default" ]] || die "Already on $default."
+
+changes=$(git status --porcelain)
+[[ -z $changes ]] || die 'Working tree has local changes.'
+
+read -r -p "Switch to $default and delete local branch $branch, even if unmerged? [y/N] " answer
+[[ $answer =~ ^[yY]([eE][sS])?$ ]] || exit 0
+
+git switch --no-guess --no-overwrite-ignore -- "$default"
+git branch -D -- "$branch"
