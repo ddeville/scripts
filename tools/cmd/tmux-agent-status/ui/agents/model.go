@@ -19,6 +19,7 @@ import (
 // Model owns agent snapshots, filtering, selection, and activity requests.
 type Model struct {
 	Panel                                           panel.Model
+	tasks                                           *tui.Tasks
 	data                                            agentdata.Snapshot
 	selected, initialPane, originPane, originThread string
 	filter                                          int
@@ -30,8 +31,8 @@ type Model struct {
 type tickMsg struct{}
 
 // New starts the section with the originating pane as its initial selection.
-func New(pane string) Model {
-	return Model{Panel: panel.New(), initialPane: pane, originPane: pane}
+func New(pane string, tasks *tui.Tasks) Model {
+	return Model{Panel: panel.New(), initialPane: pane, originPane: pane, tasks: tasks}
 }
 
 // Snapshot returns the last known agent data and connection state.
@@ -41,15 +42,13 @@ func (m *Model) Snapshot() agentdata.Snapshot { return m.data }
 func (m *Model) OriginID() string { return m.originThread }
 
 // Init begins polling agent status.
-func (m *Model) Init(ctx context.Context) tea.Cmd { return fetch(ctx) }
-
-func fetch(ctx context.Context) tea.Cmd {
-	return func() tea.Msg {
+func (m *Model) Init(ctx context.Context) tea.Cmd {
+	return m.tasks.Track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 
 		return agentdata.Collect(ctx)
-	}
+	})
 }
 
 func tick() tea.Cmd { return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
@@ -78,7 +77,7 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 
 		return tea.Batch(tick(), cmd)
 	case tickMsg:
-		return fetch(ctx)
+		return m.Init(ctx)
 	case activity:
 		if msg.ID == m.selected && msg.generation == m.activityGeneration {
 			m.activity = msg
@@ -148,13 +147,13 @@ func (m *Model) refreshActivity(ctx context.Context) tea.Cmd {
 	m.activityCancel = cancel
 	id, generation := m.selected, m.activityGeneration
 
-	return func() tea.Msg {
+	return m.tasks.Track(func() tea.Msg {
 		defer cancel()
 
 		data, err := agentdata.ReadDetails(ctx, id)
 
 		return activity{ID: id, generation: generation, Entries: activityEntries(data), Err: err}
-	}
+	})
 }
 
 func (m *Model) filtered(filter int) []agentdata.Agent {
@@ -229,6 +228,15 @@ func (m *Model) updateAgentDetails() {
 	m.Panel.Details.SetContent(m.detailContent(m.Panel.Details.Width()))
 }
 
+func location(a agentdata.Agent) string {
+	path := cmp.Or(a.Cwd, "Unknown location")
+	if a.Host != "" {
+		return tui.CleanLine(a.Host + " · " + path)
+	}
+
+	return tui.ShortPath(path)
+}
+
 // Row renders a conversation consistently in the list and fork chooser.
 func Row(a agentdata.Agent) tui.ListItem {
 	style, label, _ := stateStyle(a.State)
@@ -246,5 +254,5 @@ func Row(a agentdata.Agent) tui.ListItem {
 		title = "↳ " + title
 	}
 
-	return tui.ListItem{ID: a.ID, Group: cmp.Or(tui.ShortPath(a.Cwd), "Unknown location"), Title: title, Subtitle: a.Preview, Status: label, Indicator: indicator, StatusStyle: style}
+	return tui.ListItem{ID: a.ID, Group: location(a), Title: title, Subtitle: a.Preview, Status: label, Indicator: indicator, StatusStyle: style}
 }

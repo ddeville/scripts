@@ -27,17 +27,16 @@ func openThread(ctx context.Context, id string) error {
 		return data.Err
 	}
 
-	index := slices.IndexFunc(data.Agents, func(a agents.Agent) bool { return a.ID == id })
-	if index < 0 {
+	if !slices.ContainsFunc(data.Agents, func(a agents.Agent) bool { return a.ID == id }) {
 		return errThreadGone
 	}
 
-	panes := data.Agents[index].Panes
-	if len(panes) != 1 {
-		return fmt.Errorf("%w, found %d", agents.ErrPaneMatch, len(panes))
+	pane, err := data.ResolvePane(ctx, id)
+	if err != nil {
+		return fmt.Errorf("open agent: %w", err)
 	}
 
-	if err := tmux.SwitchPane(ctx, panes[0], client); err != nil {
+	if err := tmux.SwitchPane(ctx, pane, client); err != nil {
 		return fmt.Errorf("open agent: %w", err)
 	}
 

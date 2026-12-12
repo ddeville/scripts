@@ -25,7 +25,7 @@ func Host(ctx context.Context, host string) (*os.File, error) {
 	return acquire(ctx, fmt.Sprintf("open-%x.lock", sum[:10]))
 }
 
-// Connection protects the single management slot on an SSH master.
+// Connection protects the single management slot shared by tm and agent queries.
 func Connection(ctx context.Context, master sshmux.Master) (*os.File, error) {
 	return lockFile(ctx, master.Socket+".lock")
 }

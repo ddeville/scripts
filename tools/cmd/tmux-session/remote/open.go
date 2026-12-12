@@ -15,7 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/ddeville/scripts/tools/cmd/tmux-session/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/sessionlock"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/tui"

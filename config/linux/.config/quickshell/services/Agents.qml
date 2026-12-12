@@ -71,7 +71,7 @@ Scope {
                 preview: (agent.preview || "").replace(/\s+/g, " ").trim(),
                 isChild: !!agent.parent_id,
                 project: agent.project || agent.cwd,
-                path: agent.cwd,
+                path: agent.host ? agent.host + " · " + (agent.cwd || "Unknown location") : agent.cwd,
                 status: agent.status,
                 error: agent.error || "",
                 needsAttention: agent.needs_attention

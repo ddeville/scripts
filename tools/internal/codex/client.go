@@ -1,4 +1,4 @@
-// Package codex provides a client for the local Codex app server.
+// Package codex provides a client for the Codex app server.
 package codex
 
 import (
@@ -22,13 +22,13 @@ type RPCError struct {
 
 func (e *RPCError) Error() string { return e.Message }
 
-// Client sends sequential requests over a local app-server connection.
+// Client sends sequential requests over an app-server connection.
 type Client struct {
 	conn *websocket.Conn
 	id   int
 }
 
-// Connect opens and initializes an app-server connection.
+// Connect opens the local daemon's control socket.
 func Connect(ctx context.Context) (*Client, error) {
 	home := os.Getenv("CODEX_HOME")
 	if home == "" {
@@ -42,8 +42,18 @@ func Connect(ctx context.Context) (*Client, error) {
 
 	socket := filepath.Join(home, "app-server-control", "app-server-control.sock")
 
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	stream, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, fmt.Errorf("connect to Codex: %w", err)
+	}
+
+	return ConnectStream(ctx, stream)
+}
+
+// ConnectStream takes ownership of a control socket or app-server proxy stream.
+func ConnectStream(ctx context.Context, stream net.Conn) (*Client, error) {
+	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return stream, nil
 	}}
 	defer transport.CloseIdleConnections()
 
@@ -51,9 +61,13 @@ func Connect(ctx context.Context) (*Client, error) {
 	defer cancel()
 
 	conn, _, err := websocket.Dial(dialCtx, "ws://localhost", &websocket.DialOptions{ //nolint:bodyclose // websocket.Dial owns and closes the response body.
-		HTTPClient: &http.Client{Transport: transport},
+		HTTPClient: &http.Client{
+			Transport:     transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	})
 	if err != nil {
+		_ = stream.Close()
 		return nil, fmt.Errorf("connect to Codex: %w", err)
 	}
 
@@ -176,6 +190,9 @@ func (c *Client) ReadThread(ctx context.Context, id string) (ReadResult, error) 
 	var result ReadResult
 
 	err := c.call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &result)
+	if err == nil && result.Thread.ID != id {
+		return ReadResult{}, fmt.Errorf("%w: Codex returned a different thread", os.ErrInvalid)
+	}
 
 	return result, err
 }

@@ -29,3 +29,38 @@ func TestMatchPanesDoesNotGuess(t *testing.T) {
 		t.Fatalf("pane matches = %v, want %v; ambiguous titles must be ignored and duplicate panes preserved", got, want)
 	}
 }
+
+func TestManagedPanesMatchOnlyTheirOwnDaemon(t *testing.T) {
+	t.Parallel()
+
+	const (
+		id       = "12345678-1234-1234-1234-123450000000"
+		other    = "12345678-1234-1234-1234-123450000001"
+		short    = "project | 12345678-1234-1234-1234-12345..."
+		host     = "ssh://dev@127.0.0.1:2222"
+		terminal = "tm-1234567890abcdef1234.shell-AAAAAAAAAAAAA"
+	)
+
+	// The same ID is loaded locally and on two hosts. Its prefix is unique
+	// only on the first host, and the manually started shell is linked twice.
+	ids := []string{id, other, host + "#" + id, "box#" + id, "box#" + other}
+	remote := tmux.Pane{ID: "%2", Command: "ssh", Title: short, Host: host, Connection: "first", Terminal: terminal}
+	panes := []tmux.Pane{
+		{ID: "%1", Command: "codex", Title: id},
+		remote, remote,
+		{ID: "%3", Command: "ssh", Title: short, Host: "box", Connection: "second", Terminal: terminal},
+		{ID: "%4", Command: "ssh", Title: id},
+		{ID: "%5", Command: "ssh", Title: id, Host: host, Connection: "third", Terminal: terminal, Dead: true},
+		{ID: "%6", Command: "ssh", Title: id, Host: "unknown", Connection: "invalid"},
+		{ID: "%7", Command: "ssh", Title: other, Host: host, Connection: "another-workspace", Terminal: "tm-abcdef1234567890abcd.codex-BBBBBBBBBBBBB"},
+	}
+
+	want := map[string][]string{id: {"%1"}, host + "#" + id: {"%2"}}
+	if got := matchPanes(ids, panes); !reflect.DeepEqual(got, want) {
+		t.Fatalf("pane matches = %v, want %v", got, want)
+	}
+
+	if servers := sources(panes); len(servers) != 3 {
+		t.Fatalf("expected one query per destination plus local, got %v", servers)
+	}
+}

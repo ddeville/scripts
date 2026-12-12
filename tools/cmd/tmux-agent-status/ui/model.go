@@ -116,16 +116,9 @@ func (m *model) openItem(id string) tea.Cmd {
 			ctx, stop := context.WithTimeout(ctx, time.Second)
 			defer stop()
 
-			panes, err := agents.MatchPanes(ctx, data.IDs)
-			if err != nil {
-				return openMsg{err: err}
-			}
+			pane, err := data.ResolvePane(ctx, id)
 
-			if len(panes[id]) != 1 {
-				return openMsg{err: fmt.Errorf("%w, found %d", agents.ErrPaneMatch, len(panes[id]))}
-			}
-
-			return openMsg{pane: panes[id][0]}
+			return openMsg{pane: pane, err: err}
 		})
 	}
 
@@ -276,7 +269,7 @@ func Run(ctx context.Context, options Options) error {
 
 	initial := &model{
 		ctx: uiCtx, tasks: tasks, area: options.Area, width: 100, height: 30, hasOrigin: options.Pane != "",
-		agents: agentui.New(options.Pane), worktrees: worktrees.New(options.Root, source, tasks),
+		agents: agentui.New(options.Pane, tasks), worktrees: worktrees.New(options.Root, source, tasks),
 	}
 
 	initial.updatePanels()

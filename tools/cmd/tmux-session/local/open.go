@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/ddeville/scripts/tools/cmd/tmux-session/sessionlock"
 	"github.com/ddeville/scripts/tools/internal/session"
+	"github.com/ddeville/scripts/tools/internal/sessionlock"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 

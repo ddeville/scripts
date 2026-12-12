@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,71 @@ import (
 
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 )
+
+func TestStreamUsesOnlyTheExistingMasterAndReleasesItOnEOF(t *testing.T) {
+	dir := t.TempDir()
+
+	const ssh = `#!/bin/sh
+case "$*" in
+  "-a -S "*"-oProxyCommand=false "*"-T -- devbox proxy") ;;
+  *) exit 2 ;;
+esac
+printf 'ready'
+read -r request || exit 1
+printf '%s' "$request"
+read -r more && exit 1
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(ssh), 0o700); err != nil { // #nosec G306 -- Executable fixture in a private test directory.
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", dir)
+	master := sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	err := master.RunStream(ctx, "proxy", func(conn net.Conn) error {
+		buffer := make([]byte, 5)
+		if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "ready" {
+			t.Fatalf("stream greeting %q: %v", buffer, err)
+		}
+
+		if _, err := io.WriteString(conn, "hello\n"); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "hello" {
+			t.Fatalf("stream reply %q: %v", buffer, err)
+		}
+
+		return nil
+	})
+	if err != nil || ctx.Err() != nil {
+		t.Fatalf("stream did not close cleanly: %v (timeout %v)", err, ctx.Err())
+	}
+
+	// Moving the picker selection cancels a pending activity read. Closing
+	// the stream must unblock both the reader and the remote command.
+	request, stop := context.WithCancel(ctx)
+	defer stop()
+
+	err = master.RunStream(request, "proxy", func(conn net.Conn) error {
+		if _, err := io.CopyN(io.Discard, conn, 5); err != nil {
+			t.Fatal(err)
+		}
+
+		stop()
+
+		_, _ = io.Copy(io.Discard, conn)
+
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || ctx.Err() != nil {
+		t.Fatalf("stream cancellation = %v (timeout %v)", err, ctx.Err())
+	}
+}
 
 func TestControlRejectsIncompleteRepliesAndCancelsBlockedReads(t *testing.T) {
 	dir := t.TempDir()

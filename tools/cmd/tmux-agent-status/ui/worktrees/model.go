@@ -101,6 +101,9 @@ func (m *Model) finishOperation() {
 
 // SetAgents refreshes worktree activity and the fork chooser.
 func (m *Model) SetAgents(data agents.Snapshot, origin string) {
+	// Remote paths can be identical to local checkouts. Neither the status
+	// counts nor the local Codex fork chooser should consider those threads.
+	data.Agents = slices.DeleteFunc(slices.Clone(data.Agents), func(a agents.Agent) bool { return a.Host != "" })
 	m.data, m.originThread = data, origin
 	m.updateTreeList(m.Panel.List.SelectedID())
 

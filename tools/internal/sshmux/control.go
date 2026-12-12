@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os/exec"
 	"strings"
 	"time"
@@ -24,6 +25,67 @@ func (d *diagnostic) Write(b []byte) (int, error) {
 
 func (d *diagnostic) String() string { return d.text.String() }
 
+// RunStream connects a protocol client to a non-interactive command on the
+// existing master. Wait for ssh to release its slot before returning.
+func (d Master) RunStream(ctx context.Context, command string, use func(net.Conn) error) error {
+	client, peer := net.Pipe()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = peer.Close() }()
+
+	var stderr diagnostic
+
+	cmd := d.managementCommand(ctx, command)
+	cmd.Stdout, cmd.Stderr = peer, &stderr
+	// Deliver EOF to the proxy before resorting to WaitDelay's kill. The
+	// master may still own its channel after the local ssh process exits.
+	cmd.Cancel = client.Close
+
+	// Copy stdin separately so an early SSH exit can close the client even
+	// while the client is waiting for its first response.
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("open SSH stdin: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start SSH stream: %w", err)
+	}
+
+	go func() {
+		_, _ = io.Copy(in, peer)
+		_ = in.Close()
+	}()
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- cmd.Wait()
+
+		_ = peer.Close()
+	}()
+
+	err = use(client)
+	_ = client.Close()
+
+	if waitErr := <-done; waitErr != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("run SSH stream: %w", ctx.Err())
+		}
+
+		return fmt.Errorf("run SSH stream: %w", commandError(waitErr, stderr.String()))
+	}
+
+	return err
+}
+
+func (d Master) managementCommand(ctx context.Context, command string) *exec.Cmd {
+	args := append([]string{"-a"}, d.channel("-T", command)...)
+	cmd := exec.CommandContext(ctx, "ssh", args...) // #nosec G204 -- Destination follows -- and the control socket is private.
+	cmd.WaitDelay = time.Second
+
+	return cmd
+}
+
 // Control holds one non-interactive SSH channel until Close. The remote command
 // sends NUL-terminated fields and exits on EOF from the caller.
 type Control struct {
@@ -38,9 +100,7 @@ type Control struct {
 func (d Master) OpenControl(ctx context.Context, command string) (*Control, error) {
 	ctx, cancel := context.WithCancel(ctx)
 
-	args := append([]string{"-a"}, d.channel("-T", command)...)
-	cmd := exec.CommandContext(ctx, "ssh", args...) // #nosec G204 -- Destination follows -- and the control socket is private.
-	cmd.WaitDelay = time.Second
+	cmd := d.managementCommand(ctx, command)
 
 	in, err := cmd.StdinPipe()
 	if err != nil {

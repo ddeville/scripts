@@ -77,7 +77,7 @@ func (m *Model) detailContent(width int) string {
 		hint = fmt.Sprintf("This thread is open in %d tmux panes. Close the extra Codex instance, then try again.", len(a.Panes))
 	}
 
-	lines := panel.DetailHeader(a.Title, a.Cwd, style.Render(hint), "to open")
+	lines := panel.DetailHeader(a.Title, location(a), style.Render(hint), "to open")
 
 	if a.Error != nil {
 		lines = append(lines, "", tui.Red.Render(tui.CleanText(*a.Error)))
@@ -205,6 +205,10 @@ func (m *Model) Message(notice string) string {
 
 	if notice != "" {
 		return tui.Muted.Render(tui.CleanLine(notice))
+	}
+
+	if warning := m.data.Connection.Error; warning != nil {
+		return tui.Yellow.Render("Partial status · " + tui.SingleLine(*warning))
 	}
 
 	return ""

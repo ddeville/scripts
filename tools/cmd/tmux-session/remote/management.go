@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ddeville/scripts/tools/cmd/tmux-session/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/sessionlock"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
