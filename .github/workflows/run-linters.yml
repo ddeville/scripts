@@ -57,7 +57,14 @@ jobs:
     container: archlinux:base
     steps:
       - name: Install Qt and Quickshell
-        run: pacman -Syu --noconfirm --needed git qt6-declarative quickshell
+        run: |
+          pacman -Syu --noconfirm --needed git qt6-declarative quickshell
+
+          # qmllint 6.12.1 needs a direct type export to resolve Hyprland's re-exports.
+          hyprland=/usr/lib/qt6/qml/Quickshell/Hyprland
+          if grep -Fxq 'Module {}' "$hyprland/quickshell-hyprland.qmltypes"; then
+            echo 'typeinfo _Ipc/quickshell-hyprland-ipc.qmltypes' >> "$hyprland/qmldir"
+          fi
       - name: Checkout
         uses: actions/checkout@v6
       - name: Run qmllint
