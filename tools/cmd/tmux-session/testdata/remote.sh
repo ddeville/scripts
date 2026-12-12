@@ -1,0 +1,212 @@
+#!/bin/bash
+
+# Exercise the built CLI with real local tmux and zmx. SSH runs over a pipe.
+# Run from tools/ in Fish on Linux with tmux, ssh, sshd and zmx on PATH.
+#   set build_dir (mktemp -d)
+#   go build -o "$build_dir/tmux-session" ./cmd/tmux-session
+#   bash cmd/tmux-session/testdata/remote.sh "$build_dir/tmux-session"
+
+set -eu -o pipefail
+
+cli=$1
+root=$(mktemp -d /tmp/tm-test.XXXXXXXX)
+unset TMUX TMUX_PANE TMUX_SSH_AUTH_SOCK SSH_AUTH_SOCK SSH_CONNECTION TM_REMOTE_WORKSPACE ZMX_SESSION ZMX_SESSION_PREFIX
+export HOME="$root/client" TMUX_TMPDIR="$root/client" SHELL=/bin/sh TERM=xterm-256color
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" ZMX_DIR="$root/zmx"
+mkdir -p "$HOME" "$root/bin" "$root/server/project" "$root/server/other"
+ssh=$(command -v ssh)
+sshd=$(command -v sshd)
+zmx=$(command -v zmx)
+export PATH="$root/bin:$PATH"
+
+cleanup() {
+  tmux -S "$TMUX_TMPDIR/tmux-$(id -u)/default" kill-server 2>/dev/null || :
+  for socket in "$XDG_CACHE_HOME"/tmux-session/ssh-*; do
+    if [[ -S $socket ]]; then
+      ssh -S "$socket" -O exit fixture 2>/dev/null || :
+    fi
+  done
+  for dir in "$root/zmx" "$root/empty"; do
+    ZMX_DIR="$dir" "$zmx" list --short 2>/dev/null | while read -r id; do
+      ZMX_DIR="$dir" "$zmx" kill "$id" >/dev/null 2>&1 || :
+    done || :
+  done
+  rm -r -- "$root"
+}
+trap cleanup EXIT
+
+ssh-keygen -q -t ed25519 -N '' -f "$root/host"
+ssh-keygen -q -t ed25519 -N '' -f "$root/other_host"
+ssh-keygen -q -t ed25519 -N '' -f "$root/identity"
+echo "fixture $(cat "$root/host.pub")" >"$root/known_hosts"
+cat >"$root/ssh_config" <<EOF
+Host fixture
+  UserKnownHostsFile $root/known_hosts
+  IdentityAgent none
+  IdentitiesOnly yes
+  IdentityFile $root/identity
+  ProxyCommand $sshd -i -f $root/sshd_config -E $root/log
+EOF
+
+# The temporary authorized key lives under /tmp, whose parent is world writable.
+configure() {
+  cat >"$root/sshd_config" <<EOF
+HostKey $root/${1:-host}
+AuthorizedKeysFile $root/identity.pub
+StrictModes no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitUserRC no
+DisableForwarding yes
+MaxSessions ${2:-4}
+SetEnv HOME=$root/server XDG_CONFIG_HOME=$root/server/.config PATH=$root/bin:/usr/local/bin:/usr/bin:/bin ZMX_DIR=$root/${3:-zmx} EDITOR=editor
+EOF
+}
+configure
+cat >"$root/bin/ssh" <<EOF
+#!/bin/sh
+if [ "\$1" = -a ]; then echo "\$3" >>"$root/calls"; fi
+exec "$ssh" -F "$root/ssh_config" "\$@"
+EOF
+cat >"$root/bin/zmx" <<EOF
+#!/bin/sh
+if [ "\$1" = attach ] && [ -f "$root/fail" ]; then exit 1; fi
+if [ "\$1" = kill ] && [ -f "$root/ignore-kill" ]; then exit 0; fi
+exec "$zmx" "\$@"
+EOF
+printf '#!/bin/sh\nexec sleep 120\n' >"$root/bin/editor"
+cp "$root/bin/editor" "$root/bin/codex"
+chmod +x "$root/bin/"*
+
+panes() {
+  tmux list-panes -a -F '#{pane_id} #{@tm_terminal} #{pane_dead} #{@tm_sign_in} #{@tm_ended}' | sort
+}
+
+wait_for() {
+  for _ in {1..100}; do
+    if "$@"; then return; fi
+    sleep 0.1
+  done
+  echo "Timed out waiting for $*" >&2
+  panes >&2
+  tail "$root/log" >&2
+  exit 1
+}
+
+open() { "$cli" --no-switch --host fixture "$@"; }
+same_panes() { [[ $(panes) == "$original" ]]; }
+signed_out() { grep -q "^$repo .* 1 1 " <<<"$(panes)"; }
+ended() { [[ $(panes | grep -c ' 1  1$') == 3 ]]; }
+disconnect() { ssh -S "$socket" -O exit fixture; }
+
+open project
+original=$(panes)
+pid=$(tmux display-message -p -t %0 '#{pane_pid}')
+new_process() { [[ $(tmux display-message -p -t %0 '#{pane_pid}') != "$pid" ]] && [[ $("$zmx" list | grep -c 'clients=1') == 3 ]]; }
+[[ $(wc -l <<<"$original") == 3 ]]
+sockets=("$XDG_CACHE_HOME"/tmux-session/ssh-*)
+socket=${sockets[0]}
+[[ -S $socket ]]
+
+# A path with a different spelling must resolve to this same workspace.
+ln -s project "$root/server/project's alias"
+open "project's alias"
+same_panes
+
+# A fourth pane would leave no management slot.
+tmux split-window -d -t %0
+wait_for same_panes
+disconnect
+wait_for new_process
+wait_for same_panes
+
+# Fewer slots after reconnect must leave remaining panes waiting. If one
+# disappears during the outage it must not block recovery of the survivor.
+configure host 2
+disconnect
+waiting() { [[ $(panes | grep -c ' 1  ') == 2 && $("$zmx" list | grep -c 'clients=1') == 1 ]]; }
+wait_for waiting
+gone=$(panes | awk '$3==1 {print $2;exit}')
+"$zmx" kill "$gone"
+configure
+disconnect
+partial() { [[ $(panes | grep -c ' 0  $') == 2 && $(panes | grep -c ' 1  1$') == 1 ]]; }
+wait_for partial
+
+# Reopening explicitly after the server loses all zmx state creates a layout.
+configure host 4 empty
+disconnect
+wait_for ended
+open project
+[[ $(panes | grep -c ' 0  $') == 3 ]]
+
+# Put two remote panes in a mixed window. One command must stop and verify
+# both terminals before removing the local pane.
+repo=$(panes | awk '/\.repo-/ {print $1}')
+editor=$(panes | awk '/\.editor-/ {print $1}')
+codex=$(panes | awk '/\.codex-/ {print $1}')
+tmux join-pane -d -s "$codex" -t "$editor"
+tmux split-window -d -t "$editor" sleep 100
+window=$(tmux display-message -p -t "$editor" '#{window_id}')
+touch "$root/ignore-kill"
+before=$(panes)
+if "$cli" --remote-close "$window" 2>"$root/err"; then exit 1; fi
+grep -q 'still running' "$root/err"
+[[ $(panes) == "$before" ]]
+mv "$root/ignore-kill" "$root/allow-kill"
+: >"$root/calls"
+"$cli" --remote-close "$window"
+[[ $(wc -l <"$root/calls") == 1 ]]
+only_repo() { [[ $(panes | wc -l) == 1 && $(panes) == "$repo "* ]]; }
+wait_for only_repo
+
+# Move the last window away, lose the original session, and require a new
+# login after the original master has failed a host key check.
+tmux new-session -d -s local sleep 120
+tmux move-window -s "$(tmux display-message -p -t "$repo" '#{window_id}')" -t local:
+configure other_host 4 empty
+disconnect
+wait_for signed_out
+configure host 4 empty
+SSH_AUTH_SOCK="$root/a new agent" open project
+[[ $(tmux display-message -p -t "$repo" '#{pane_dead}/#{@tm_sign_in}/#{@tm_agent}') == "0//\"$root/a new agent\"" ]]
+[[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=1') == 2 ]]
+
+# A fresh SSH channel without a working zmx client must fail.
+touch "$root/fail"
+if open other 2>"$root/err"; then exit 1; fi
+grep -q 'zmx did not attach' "$root/err"
+mv "$root/fail" "$root/disabled"
+
+# An idle master may expire while only failed panes remain. Both close and
+# split must restore it. A dead pane in the split's window is already gone.
+socket=$(tail -1 "$root/calls")
+failed_pane() { tmux list-panes -s -t fixture/other -F '#{pane_id}' | head -1; }
+disconnect
+"$cli" --remote-close "$(failed_pane)"
+disconnect
+dead=$(failed_pane)
+tmux split-window -d -t "$dead"
+split_ready() { [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=1') == 3 ]]; }
+wait_for split_ready
+"$cli" --remote-close "$(tmux display-message -p -t "$dead" '#{window_id}')"
+
+open other
+[[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=1') == 5 ]]
+
+# Rebuild from the remote inventory alone, retaining each terminal's ID.
+terminals() { tmux list-panes -s -t fixture/other -F '#{@tm_terminal}' | sort; }
+before=$(terminals)
+tmux kill-session -t fixture/other
+detached() { [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=0') == 3 ]]; }
+wait_for detached
+open other
+[[ $(terminals) == "$before" ]]
+
+# A local workspace with the same display name stays local on reopen.
+local_open() { EDITOR=editor "$cli" --no-switch --name fixture/other "$HOME"; }
+local_open
+local_open >"$root/result"
+grep -q '^Reusing tmux session: fixture/other-2$' "$root/result"
+[[ -z $(tmux display-message -p -t fixture/other-2 '#{TM_REMOTE_WORKSPACE}') ]]
+echo 'Remote workspace checks passed'
