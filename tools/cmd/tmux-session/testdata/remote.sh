@@ -100,6 +100,7 @@ ended() { [[ $(panes | grep -c ' 1  1$') == 3 ]]; }
 disconnect() { ssh -S "$socket" -O exit fixture; }
 
 open project
+[[ $(tmux display-message -p -t %0 '#{session_name} #{@tm_host}') == 'r/project fixture' ]]
 original=$(panes)
 pid=$(tmux display-message -p -t %0 '#{pane_pid}')
 new_process() { [[ $(tmux display-message -p -t %0 '#{pane_pid}') != "$pid" ]] && [[ $("$zmx" list | grep -c 'clients=1') == 3 ]]; }
@@ -181,7 +182,7 @@ mv "$root/fail" "$root/disabled"
 # An idle master may expire while only failed panes remain. Both close and
 # split must restore it. A dead pane in the split's window is already gone.
 socket=$(tail -1 "$root/calls")
-failed_pane() { tmux list-panes -s -t fixture/other -F '#{pane_id}' | head -1; }
+failed_pane() { tmux list-panes -s -t r/other -F '#{pane_id}' | head -1; }
 disconnect
 "$cli" --remote-close "$(failed_pane)"
 disconnect
@@ -195,18 +196,18 @@ open other
 [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=1') == 5 ]]
 
 # Rebuild from the remote inventory alone, retaining each terminal's ID.
-terminals() { tmux list-panes -s -t fixture/other -F '#{@tm_terminal}' | sort; }
+terminals() { tmux list-panes -s -t r/other -F '#{@tm_terminal}' | sort; }
 before=$(terminals)
-tmux kill-session -t fixture/other
+tmux kill-session -t r/other
 detached() { [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=0') == 3 ]]; }
 wait_for detached
 open other
 [[ $(terminals) == "$before" ]]
 
 # A local workspace with the same display name stays local on reopen.
-local_open() { EDITOR=editor "$cli" --no-switch --name fixture/other "$HOME"; }
+local_open() { EDITOR=editor "$cli" --no-switch --name r/other "$HOME"; }
 local_open
 local_open >"$root/result"
-grep -q '^Reusing tmux session: fixture/other-2$' "$root/result"
-[[ -z $(tmux display-message -p -t fixture/other-2 '#{TM_REMOTE_WORKSPACE}') ]]
+grep -q '^Reusing tmux session: r/other-2$' "$root/result"
+[[ -z $(tmux display-message -p -t r/other-2 '#{TM_REMOTE_WORKSPACE}') ]]
 echo 'Remote workspace checks passed'

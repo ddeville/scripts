@@ -141,7 +141,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 	if created {
 		s.workspace = workspace{Host: m.master.Host, Path: m.dir, Name: cmp.Or(name, path.Base(m.dir))}
 		s.Connection = m.master.ID
-		s.target.Name = displayName(s.Host + "/" + s.Name)
+		s.target.Name = "r/" + displayName(s.Name)
 	}
 
 	s.target.Path = s.Path
