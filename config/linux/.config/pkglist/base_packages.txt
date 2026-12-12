@@ -5,7 +5,7 @@ base-devel
 linux-headers
 lsb-release
 pacman-contrib
-pkg-config
+pkgconf
 sudo
 xdg-user-dirs
 xdg-utils
@@ -25,9 +25,9 @@ smbclient
 # ============ Networking ===========
 
 avahi
+bind
 bluez
 bluez-utils
-dnsutils
 ethtool
 firewalld
 freerdp
@@ -207,8 +207,8 @@ dnsmasq
 docker
 docker-buildx
 docker-compose
+edk2-ovmf
 libvirt
-ovmf
 qemu-desktop
 qemu-emulators-full
 vde2
