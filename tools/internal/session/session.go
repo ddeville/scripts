@@ -86,7 +86,7 @@ func Create(ctx context.Context, options Options) (string, error) {
 
 	command := options.CodexCommand
 	if len(command) == 0 {
-		command = []string{"codex"}
+		command = []string{"exec codex"}
 	}
 
 	if err := tmux.NewWindow(ctx, id, "codex", cmp.Or(options.CodexDirectory, options.Directory), command...); err != nil {
