@@ -29,9 +29,6 @@ func Catalog(target string) ([]Tool, error) {
 		return nil, fmt.Errorf("select Linux builds: %w", err)
 	}
 
-	machine := a.Pick("x86_64", "arm64")
-	nvimRoot := "nvim-linux-" + machine
-
 	return []Tool{
 		{
 			Name:        "codex",
@@ -70,8 +67,8 @@ func Catalog(target string) ([]Tool, error) {
 		{
 			Name:        "nvim",
 			repo:        "neovim/neovim",
-			pattern:     nvimRoot + ".tar.gz",
-			packageRoot: nvimRoot,
+			pattern:     "nvim-linux-" + a.Pick("x86_64", "arm64") + ".tar.gz",
+			packageRoot: "nvim-linux-" + a.Pick("x86_64", "arm64"),
 			required:    []string{"share/nvim/runtime/lua/vim"},
 		},
 		{
@@ -82,7 +79,7 @@ func Catalog(target string) ([]Tool, error) {
 		{
 			Name:       "tmux",
 			repo:       "tmux/tmux-builds",
-			pattern:    "tmux-{version}-linux-" + machine + ".tar.gz",
+			pattern:    "tmux-{version}-linux-" + a.Pick("x86_64", "arm64") + ".tar.gz",
 			versionArg: "-V",
 		},
 		{
