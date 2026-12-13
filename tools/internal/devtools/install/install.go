@@ -24,7 +24,7 @@ type Target struct {
 
 var (
 	errMissing   = errors.New("not installed")
-	errUnmanaged = errors.New("not managed by devbox")
+	errUnmanaged = errors.New("not managed by devbox-bootstrap")
 )
 
 // Open checks ownership of the command before any downloads are attempted.
