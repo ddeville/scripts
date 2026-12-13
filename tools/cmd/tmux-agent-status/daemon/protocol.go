@@ -5,23 +5,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
 )
 
-var errMonitor = errors.New("agent monitor")
+var (
+	errMonitor   = errors.New("agent monitor")
+	errReplacing = errors.New("replacing agent monitor")
+	negotiated   atomic.Bool
+)
 
 type request struct {
-	After   time.Time `json:"after"`
-	Partial bool      `json:"partial"`
-	Detail  string    `json:"detail"`
+	RequireVersion string    `json:"require_version,omitempty"`
+	After          time.Time `json:"after"`
+	Partial        bool      `json:"partial"`
+	Detail         string    `json:"detail"`
 }
 
 // Carry private picker metadata separately to keep status --watch JSON stable.
 type response struct {
+	Version  string           `json:"version"`
 	Data     *agents.Snapshot `json:"data,omitempty"`
 	At       time.Time        `json:"at,omitzero"`
 	Pending  bool             `json:"pending,omitempty"`
@@ -69,6 +78,32 @@ func ReadDetails(ctx context.Context, id string) (agents.Details, error) {
 }
 
 func send(ctx context.Context, req request) (response, error) {
+	// Only a fresh client can replace the daemon. An existing --watch or
+	// open picker must not undo an upgrade initiated by a newer client.
+	if !negotiated.Load() {
+		req.RequireVersion = version()
+	}
+
+	reply, err := exchange(ctx, req)
+	// Another client may have initiated replacement on a concurrent request.
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, errReplacing) {
+		reply, err = exchange(ctx, req)
+	}
+
+	if err != nil {
+		return response{}, err
+	}
+
+	negotiated.Store(true)
+
+	if reply.Error != "" {
+		return response{}, fmt.Errorf("%w: %s", errMonitor, reply.Error)
+	}
+
+	return reply, nil
+}
+
+func exchange(ctx context.Context, req request) (response, error) {
 	conn, err := connect(ctx)
 	if err != nil {
 		return response{}, err
@@ -78,6 +113,10 @@ func send(ctx context.Context, req request) (response, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
+	return roundTrip(conn, req)
+}
+
+func roundTrip(conn net.Conn, req request) (response, error) {
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		return response{}, fmt.Errorf("send agent request: %w", err)
 	}
@@ -87,8 +126,14 @@ func send(ctx context.Context, req request) (response, error) {
 		return response{}, fmt.Errorf("receive agent response: %w", err)
 	}
 
-	if reply.Error != "" {
-		return response{}, fmt.Errorf("%w: %s", errMonitor, reply.Error)
+	if req.RequireVersion != "" && reply.Version != "" && reply.Version != req.RequireVersion {
+		// EOF after a mismatch means the monitor released its SSH channels
+		// and unlinked the listener. The usual startup lock elects a successor.
+		if _, err := io.Copy(io.Discard, conn); err != nil {
+			return response{}, fmt.Errorf("wait for agent monitor shutdown: %w", err)
+		}
+
+		return response{}, errReplacing
 	}
 
 	return reply, nil
@@ -96,6 +141,11 @@ func send(ctx context.Context, req request) (response, error) {
 
 // Serve accepts the listening socket passed by the first client on fd 3.
 func Serve(ctx context.Context, server string) error {
+	build := version()
+
+	stopped := make(chan struct{})
+	defer close(stopped)
+
 	file := os.NewFile(3, "agent-status")
 	listener, err := net.FileListener(file)
 	_ = file.Close()
@@ -116,6 +166,11 @@ func Serve(ctx context.Context, server string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	stop := func() {
+		cancel()
+		<-stopped
+	}
+
 	monitor := agents.NewMonitor()
 
 	go func() {
@@ -127,7 +182,7 @@ func Serve(ctx context.Context, server string) error {
 				return
 			}
 
-			go handle(ctx, conn, monitor)
+			go handle(ctx, conn, monitor, build, stop)
 		}
 	}()
 
@@ -138,7 +193,7 @@ func Serve(ctx context.Context, server string) error {
 	return nil
 }
 
-func handle(ctx context.Context, conn net.Conn, m *agents.Monitor) {
+func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string, stop func()) {
 	defer func() { _ = conn.Close() }()
 
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -152,7 +207,16 @@ func handle(ctx context.Context, conn net.Conn, m *agents.Monitor) {
 		return
 	}
 
-	var reply response
+	reply := response{Version: build}
+	if req.RequireVersion != "" && req.RequireVersion != build {
+		if err := json.NewEncoder(conn).Encode(reply); err != nil {
+			return
+		}
+
+		stop()
+
+		return
+	}
 
 	if req.Detail != "" {
 		// Drop queued history requests when the selection changes.
