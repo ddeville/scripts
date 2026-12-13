@@ -34,26 +34,63 @@ func Catalog(target string) ([]Tool, error) {
 
 	return []Tool{
 		{
-			Name: "codex", repo: "openai/codex",
+			Name:        "codex",
+			repo:        "openai/codex",
 			pattern:     "codex-package-" + a.Linux + "-unknown-linux-musl.tar.gz",
-			tagPrefix:   "rust-",
 			packageRoot: ".",
 			required:    []string{"codex-package.json", "bin/codex-exec-server"},
+			tagPrefix:   "rust-",
 		},
-		{Name: "eza", repo: "eza-community/eza", pattern: "eza_" + a.Linux + "-unknown-linux-" + a.Pick("musl", "gnu") + ".tar.gz"},
-		{Name: "fd", repo: "sharkdp/fd", pattern: "fd-v{version}-" + a.Linux + "-unknown-linux-musl.tar.gz"},
-		{Name: "fish", repo: "fish-shell/fish-shell", pattern: "fish-{version}-linux-" + a.Linux + ".tar.xz"},
-		{Name: "fzf", repo: "junegunn/fzf", pattern: "fzf-{version}-linux_" + a.Go + ".tar.gz"},
-		{Name: "jq", repo: "jqlang/jq", pattern: "jq-linux-" + a.Go, tagPrefix: "jq-"},
 		{
-			Name: "nvim", repo: "neovim/neovim",
+			Name:    "eza",
+			repo:    "eza-community/eza",
+			pattern: "eza_" + a.Linux + "-unknown-linux-" + a.Pick("musl", "gnu") + ".tar.gz",
+		},
+		{
+			Name:    "fd",
+			repo:    "sharkdp/fd",
+			pattern: "fd-v{version}-" + a.Linux + "-unknown-linux-musl.tar.gz",
+		},
+		{
+			Name:    "fish",
+			repo:    "fish-shell/fish-shell",
+			pattern: "fish-{version}-linux-" + a.Linux + ".tar.xz",
+		},
+		{
+			Name:    "fzf",
+			repo:    "junegunn/fzf",
+			pattern: "fzf-{version}-linux_" + a.Go + ".tar.gz",
+		},
+		{
+			Name:      "jq",
+			repo:      "jqlang/jq",
+			pattern:   "jq-linux-" + a.Go,
+			tagPrefix: "jq-",
+		},
+		{
+			Name:        "nvim",
+			repo:        "neovim/neovim",
 			pattern:     nvimRoot + ".tar.gz",
 			packageRoot: nvimRoot,
 			required:    []string{"share/nvim/runtime/lua/vim"},
 		},
-		{Name: "rg", repo: "BurntSushi/ripgrep", pattern: "ripgrep-{version}-" + a.Linux + "-unknown-linux-musl.tar.gz"},
-		{Name: "tmux", repo: "tmux/tmux-builds", pattern: "tmux-{version}-linux-" + machine + ".tar.gz", versionArg: "-V"},
-		{Name: "zmx", repo: "neurosnap/zmx", pattern: "zmx-{version}-linux-" + a.Linux + ".tar.gz", versionArg: "version"},
+		{
+			Name:    "rg",
+			repo:    "BurntSushi/ripgrep",
+			pattern: "ripgrep-{version}-" + a.Linux + "-unknown-linux-musl.tar.gz",
+		},
+		{
+			Name:       "tmux",
+			repo:       "tmux/tmux-builds",
+			pattern:    "tmux-{version}-linux-" + machine + ".tar.gz",
+			versionArg: "-V",
+		},
+		{
+			Name:       "zmx",
+			repo:       "neurosnap/zmx",
+			pattern:    "zmx-{version}-linux-" + a.Linux + ".tar.gz",
+			versionArg: "version",
+		},
 	}, nil
 }
 
