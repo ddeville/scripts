@@ -211,6 +211,10 @@ func (m *Model) Message(notice string) string {
 		return tui.Yellow.Render("Partial status · " + tui.SingleLine(*warning))
 	}
 
+	if m.data.Pending {
+		return tui.Muted.Render("Loading more agents…")
+	}
+
 	return ""
 }
 

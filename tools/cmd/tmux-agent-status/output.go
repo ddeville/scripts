@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/daemon"
 )
 
 func runStatus(ctx context.Context, watch bool, interval time.Duration, output, detailID string) error {
@@ -23,9 +23,9 @@ func runStatus(ctx context.Context, watch bool, interval time.Duration, output, 
 		)
 
 		if detailID == "" {
-			data = agents.Collect(requestCtx)
+			data = daemon.Snapshot(requestCtx, time.Time{}, watch)
 		} else {
-			data, err = agents.ReadDetails(requestCtx, detailID)
+			data, err = daemon.ReadDetails(requestCtx, detailID)
 		}
 
 		cancel()

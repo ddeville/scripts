@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	agentdata "github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/daemon"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/ui/panel"
 	"github.com/ddeville/scripts/tools/internal/tui"
 )
@@ -41,13 +42,15 @@ func (m *Model) Snapshot() agentdata.Snapshot { return m.data }
 // OriginID returns the conversation found in the originating tmux pane.
 func (m *Model) OriginID() string { return m.originThread }
 
-// Init begins polling agent status.
+// Init requests the next snapshot from the shared monitor.
 func (m *Model) Init(ctx context.Context) tea.Cmd {
+	after := m.data.At
+
 	return m.tasks.Track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 
-		return agentdata.Collect(ctx)
+		return daemon.Snapshot(ctx, after, true)
 	})
 }
 
@@ -75,7 +78,7 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 			cmd = m.refreshActivity(ctx)
 		}
 
-		return tea.Batch(tick(), cmd)
+		return tea.Batch(m.Init(ctx), cmd)
 	case tickMsg:
 		return m.Init(ctx)
 	case activity:
@@ -85,6 +88,8 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 			m.updateAgentDetails()
 		}
 	case tea.KeyPressMsg:
+		m.initialPane = ""
+
 		if key.Matches(msg, Keys.NextFilter, Keys.PreviousFilter, Keys.Attention) {
 			return m.changeFilter(ctx, msg)
 		}
@@ -150,7 +155,7 @@ func (m *Model) refreshActivity(ctx context.Context) tea.Cmd {
 	return m.tasks.Track(func() tea.Msg {
 		defer cancel()
 
-		data, err := agentdata.ReadDetails(ctx, id)
+		data, err := daemon.ReadDetails(ctx, id)
 
 		return activity{ID: id, generation: generation, Entries: activityEntries(data), Err: err}
 	})
@@ -210,11 +215,15 @@ func (m *Model) updateAgents(ctx context.Context) tea.Cmd {
 		for _, a := range filtered {
 			if slices.Contains(a.Panes, m.initialPane) {
 				selected = a.ID
+				m.initialPane = ""
+
 				break
 			}
 		}
 
-		m.initialPane = ""
+		if !m.data.Pending {
+			m.initialPane = ""
+		}
 	}
 
 	m.Panel.List.SetItems(items, selected)

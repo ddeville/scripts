@@ -25,6 +25,12 @@ func (d *diagnostic) Write(b []byte) (int, error) {
 
 func (d *diagnostic) String() string { return d.text.String() }
 
+// HasSpareSession tests admission on the existing master while the caller
+// holds the management lock. Only sshd knows its effective MaxSessions.
+func (d Master) HasSpareSession(ctx context.Context) bool {
+	return d.managementCommand(ctx, "true").Run() == nil
+}
+
 // RunStream connects a protocol client to a non-interactive command on the
 // existing master. Wait for ssh to release its slot before returning.
 func (d Master) RunStream(ctx context.Context, command string, use func(net.Conn) error) error {

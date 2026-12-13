@@ -1,0 +1,180 @@
+//nolint:testpackage // Drive pane discovery and individual workers without the user's tmux server.
+package agents
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
+	"github.com/ddeville/scripts/tools/internal/tmux"
+)
+
+func TestIndependentSources(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	m := NewMonitor()
+	local := &worker{monitor: m}
+	remote := &worker{monitor: m, source: source{host: "box"}, cancel: func() {}}
+	m.workers[local.source] = local
+	m.workers[remote.source] = remote
+
+	local.update(&Snapshot{Agents: []Agent{{ID: "local", State: "idle"}}}, nil)
+
+	first, err := m.Next(ctx, time.Time{}, true)
+	if err != nil || !first.Pending || first.Counts["total"] != 1 {
+		t.Fatalf("first result = %+v, %v", first, err)
+	}
+
+	remote.update(nil, net.ErrClosed)
+
+	partial, err := m.Next(ctx, first.At, false)
+	if err != nil || partial.Pending || partial.Err != nil || partial.Connection.Error == nil || partial.Counts["idle"] != 1 {
+		t.Fatalf("healthy agents should survive a remote failure: %+v, %v", partial, err)
+	}
+
+	m.reconcile(ctx, map[source][]tmux.Pane{local.source: nil})
+	remote.update(&Snapshot{Agents: []Agent{{ID: "box#late"}}}, nil)
+
+	last, err := m.Next(ctx, partial.At, false)
+	if err != nil || last.Connection.Error != nil || len(last.Agents) != 1 || last.Agents[0].ID != "local" {
+		t.Fatalf("late result from removed host: %+v, %v", last, err)
+	}
+
+	if _, err := m.Details(ctx, "box#late"); !errors.Is(err, ErrPaneMatch) {
+		t.Fatalf("unmanaged remote detail returned %v", err)
+	}
+}
+
+func TestMonitorReusesCodexStream(t *testing.T) {
+	// Keep the Unix socket path short even on macOS.
+	t.Chdir(t.TempDir())
+	t.Setenv("CODEX_HOME", ".")
+
+	const dir = "app-server-control"
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	addr := &net.UnixAddr{Name: filepath.Join(dir, "app-server-control.sock"), Net: "unix"}
+
+	listener, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	const id = "12345678-1234-1234-1234-123450000000"
+
+	stream := make(chan *websocket.Conn, 1)
+	server := http.Server{
+		ReadHeaderTimeout: time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+
+			stream <- conn
+		}),
+	}
+
+	go func() { _ = server.Serve(listener) }()
+
+	defer func() { _ = server.Close() }()
+
+	m := NewMonitor()
+
+	m.reconcile(ctx, sources([]tmux.Pane{{ID: "%1", Command: "codex", Title: id}}))
+	defer m.wg.Wait()
+	defer m.reconcile(ctx, nil)
+
+	var conn *websocket.Conn
+
+	select {
+	case <-ctx.Done():
+		t.Fatal("missing Codex connection")
+	case conn = <-stream:
+		defer func() { _ = conn.CloseNow() }()
+	}
+
+	reply := func(method string, result any) {
+		t.Helper()
+
+		var req struct {
+			ID     int
+			Method string
+		}
+
+		if err := wsjson.Read(ctx, conn, &req); err != nil || req.Method != method {
+			t.Fatalf("expected %s, got %v, %v", method, req, err)
+		}
+
+		if result != nil {
+			if err := wsjson.Write(ctx, conn, map[string]any{"id": req.ID, "result": result}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	reply("initialize", struct{}{})
+	reply("initialized", nil)
+
+	readThread := func(state string) {
+		reply("thread/read", map[string]any{"thread": map[string]any{"id": id, "status": map[string]string{"type": state}}})
+	}
+
+	reply("thread/loaded/list", map[string]any{"data": []string{id}})
+	readThread("idle")
+
+	first, err := m.Next(ctx, time.Time{}, false)
+	if err != nil || first.Counts["idle"] != 1 {
+		t.Fatalf("initial status = %+v, %v", first, err)
+	}
+
+	details := make(chan detailResult, 1)
+
+	go func() {
+		d, err := m.Details(ctx, id)
+		details <- detailResult{d, err}
+	}()
+
+	readThread("idle")
+
+	if err := wsjson.Write(ctx, conn, map[string]string{"method": "thread/status/changed"}); err != nil {
+		t.Fatal(err)
+	}
+
+	reply("thread/turns/list", struct{}{})
+
+	if got := <-details; got.err != nil || got.data.ID != id {
+		t.Fatalf("details = %+v", got)
+	}
+
+	reply("thread/loaded/list", map[string]any{"data": []string{id}})
+	readThread("active")
+
+	next, err := m.Next(ctx, first.At, false)
+	if err != nil || next.Counts["working"] != 1 {
+		t.Fatalf("after status notification = %+v, %v", next, err)
+	}
+
+	m.reconcile(ctx, nil)
+
+	if _, _, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+		t.Fatalf("expected prompt disconnect after last pane closed, got %v", err)
+	}
+}

@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-var errClientCount = errors.New("expected exactly one attached tmux client")
+var (
+	errClientCount   = errors.New("expected exactly one attached tmux client")
+	errServerChanged = errors.New("tmux server changed")
+)
 
 // SingleClient returns the only attached client, refusing an ambiguous choice.
 func SingleClient(ctx context.Context) (string, error) {
@@ -38,13 +41,35 @@ type Pane struct {
 	Terminal      string
 }
 
+const serverFormat = "#{pid}\t#{socket_path}"
+
+// ServerID identifies this server even if tmux reuses its socket path later.
+func ServerID(ctx context.Context) (string, error) {
+	id, err := run(ctx, "-N", "display-message", "-p", serverFormat)
+	if err != nil {
+		return "", fmt.Errorf("identify tmux server: %w", err)
+	}
+
+	return strings.TrimSuffix(id, "\n"), nil
+}
+
 // ListPanes lists panes across all sessions in the current server.
 func ListPanes(ctx context.Context) ([]Pane, error) {
+	return ListServerPanes(ctx, "")
+}
+
+// ListServerPanes also checks that a long-lived caller still has its server.
+func ListServerPanes(ctx context.Context, server string) ([]Pane, error) {
 	const format = "#{pane_id}\t#{session_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{pane_current_command}\t#{pane_title}"
 
-	output, err := run(ctx, "-u", "list-panes", "-a", "-F", format)
+	output, err := run(ctx, "-N", "-u", "display-message", "-p", serverFormat, ";", "list-panes", "-a", "-F", format)
 	if err != nil {
 		return nil, fmt.Errorf("read tmux panes: %w", err)
+	}
+
+	id, output, ok := strings.Cut(output, "\n")
+	if !ok || server != "" && id != server {
+		return nil, errServerChanged
 	}
 
 	var panes []Pane

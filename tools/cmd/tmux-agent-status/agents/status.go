@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/codex"
@@ -64,6 +63,7 @@ type Snapshot struct {
 	Agents        []Agent        `json:"agents"`
 	At            time.Time      `json:"-"`
 	Err           error          `json:"-"`
+	Pending       bool           `json:"-"`
 }
 
 // Connection reports whether agent status could be collected.
@@ -148,73 +148,46 @@ func agentRecord(host string, result codex.ReadResult) Agent {
 	return record
 }
 
-// Collect reads loaded conversations with live tmux panes, ordered by path and pane ID.
-func Collect(ctx context.Context) (data Snapshot) {
-	data = Snapshot{
-		SchemaVersion: 1, Source: "codex", Scope: "tmux",
+// Unavailable reports a failed snapshot without retaining stale rows or counts.
+func Unavailable(err error) Snapshot {
+	return combine(nil, []error{err})
+}
+
+func combine(results []Snapshot, failures []error) Snapshot {
+	data := Snapshot{
+		SchemaVersion: 1, Source: "codex", Scope: "tmux", At: time.Now(),
 		IDs: []string{}, Agents: []Agent{}, Counts: map[string]int{},
 		Connection: Connection{Status: "connected"},
 	}
-	defer func() {
-		data.At = time.Now()
+	data.GeneratedAt = float64(data.At.UnixMilli()) / 1000
 
-		data.GeneratedAt = float64(data.At.UnixMilli()) / 1000
-		if data.Err != nil {
-			message := data.Err.Error()
-			data.Connection = Connection{Status: "unavailable", Error: &message}
-			data.Agents = []Agent{}
-		}
-
-		for _, state := range states {
-			data.Counts[state] = 0
-		}
-
-		data.Counts["total"], data.Counts["attention"] = len(data.Agents), 0
-		for _, a := range data.Agents {
-			data.Counts[a.State]++
-			if a.NeedsAttention {
-				data.Counts["attention"]++
-			}
-		}
-	}()
-
-	panes, err := tmux.ListPanes(ctx)
-	if err != nil {
-		data.Err = fmt.Errorf("match agent panes: %w", err)
-		return data
-	}
-
-	servers := sources(panes)
-	results := make([]Snapshot, len(servers))
-
-	var group sync.WaitGroup
-	for i, server := range servers {
-		group.Go(func() {
-			results[i].Err = server.query(ctx, func(client *codex.Client) error {
-				return results[i].readAgents(ctx, client, server.host, panes)
-			})
-		})
-	}
-
-	group.Wait()
-
-	var failures []error
-
-	for i, result := range results {
-		if result.Err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", cmp.Or(servers[i].host, "local"), result.Err))
-			continue
-		}
-
+	for _, result := range results {
 		data.IDs = append(data.IDs, result.IDs...)
 		data.Agents = append(data.Agents, result.Agents...)
 	}
 
-	if len(failures) == len(servers) {
-		data.Err = errors.Join(failures...)
-	} else if len(failures) > 0 {
-		message := errors.Join(failures...).Error()
+	slices.Sort(data.IDs)
+
+	if err := errors.Join(failures...); err != nil {
+		message := err.Error()
 		data.Connection.Error = &message
+
+		if len(results) == 0 {
+			data.Connection.Status = "unavailable"
+			data.Err = err
+		}
+	}
+
+	for _, state := range states {
+		data.Counts[state] = 0
+	}
+
+	data.Counts["total"], data.Counts["attention"] = len(data.Agents), 0
+	for _, a := range data.Agents {
+		data.Counts[a.State]++
+		if a.NeedsAttention {
+			data.Counts["attention"]++
+		}
 	}
 
 	slices.SortFunc(data.Agents, func(a, b Agent) int {
@@ -295,37 +268,25 @@ type Details struct {
 	HistoryError  *string `json:"history_error"`
 }
 
-// ReadDetails reads one conversation and its recent activity.
-func ReadDetails(ctx context.Context, id string) (Details, error) {
+func readDetails(ctx context.Context, client *codex.Client, id string) (Details, error) {
 	data := Details{RecentItems: []json.RawMessage{}}
+	host, thread := splitID(id)
 
-	server, thread, err := detailSource(ctx, id)
+	result, err := client.ReadThread(ctx, thread)
 	if err != nil {
-		return data, fmt.Errorf("read details for %s: %w", id, err)
+		return data, fmt.Errorf("read thread: %w", err)
 	}
 
-	err = server.query(ctx, func(client *codex.Client) error {
-		result, err := client.ReadThread(ctx, thread)
-		if err != nil {
-			return fmt.Errorf("read thread: %w", err)
-		}
+	data.Agent, data.InitialPrompt = agentRecord(host, result), result.Thread.Preview
 
-		data.Agent, data.InitialPrompt = agentRecord(server.host, result), result.Thread.Preview
-
-		data.History, err = client.ReadHistory(ctx, thread)
-		if err != nil {
-			var rpcErr *codex.RPCError
-			if !errors.As(err, &rpcErr) {
-				return fmt.Errorf("read history: %w", err)
-			}
-
-			data.HistoryError = &rpcErr.Message
-		}
-
-		return nil
-	})
+	data.History, err = client.ReadHistory(ctx, thread)
 	if err != nil {
-		return data, fmt.Errorf("read details for %s: %w", id, err)
+		var rpcErr *codex.RPCError
+		if !errors.As(err, &rpcErr) {
+			return data, fmt.Errorf("read history: %w", err)
+		}
+
+		data.HistoryError = &rpcErr.Message
 	}
 
 	return data, nil

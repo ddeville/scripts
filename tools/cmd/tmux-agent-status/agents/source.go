@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/codex"
@@ -36,50 +37,30 @@ func splitID(id string) (host, thread string) {
 	return "", id
 }
 
-func sources(panes []tmux.Pane) []source {
-	var result []source
-
-	seen := make(map[string]bool)
+func sources(panes []tmux.Pane) map[source][]tmux.Pane {
+	result := make(map[source][]tmux.Pane)
+	masters := make(map[string]source)
 
 	for _, p := range panes {
-		if !seen[p.Host] && panePrefix(p) != "" {
-			result = append(result, source{host: p.Host, connection: p.Connection})
-			seen[p.Host] = true
+		if panePrefix(p) == "" {
+			continue
 		}
-	}
 
-	if len(result) == 0 {
-		return []source{{}}
+		s, ok := masters[p.Host]
+		if !ok {
+			s = source{host: p.Host, connection: p.Connection}
+			masters[p.Host] = s
+		}
+
+		result[s] = append(result[s], p)
 	}
 
 	return result
 }
 
-// Only an existing pane can supply an SSH destination and master. An ID
-// supplied to 'status --detail' must never initiate a new login.
-func detailSource(ctx context.Context, id string) (source, string, error) {
-	host, thread := splitID(id)
-	if host == "" {
-		return source{}, id, nil
-	}
-
-	panes, err := tmux.ListPanes(ctx)
-	if err != nil {
-		return source{}, "", fmt.Errorf("locate remote conversation: %w", err)
-	}
-
-	for _, p := range panes {
-		if p.Host == host {
-			if prefix := panePrefix(p); prefix != "" && strings.HasPrefix(thread, prefix) {
-				return source{host: p.Host, connection: p.Connection}, thread, nil
-			}
-		}
-	}
-
-	return source{}, "", ErrPaneMatch
-}
-
-func (s source) query(ctx context.Context, read func(*codex.Client) error) error {
+// query keeps a client only when the SSH master can still admit a management
+// command. Hold the same lock as pane creation through that capacity check.
+func (s source) query(ctx context.Context, probe bool, use func(*codex.Client, bool) error) error {
 	if s.host == "" {
 		client, err := codex.Connect(ctx)
 		if err != nil {
@@ -87,24 +68,27 @@ func (s source) query(ctx context.Context, read func(*codex.Client) error) error
 		}
 		defer client.Close()
 
-		return read(client)
+		return use(client, true)
 	}
-
-	// Bound the whole query, including lock contention, so pane management
-	// and the other hosts' status updates can keep making progress.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
 
 	master, err := sshmux.ForSession(s.host, s.connection)
 	if err != nil {
 		return fmt.Errorf("find SSH master: %w", err)
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	timer := time.AfterFunc(2*time.Second, cancel)
+	defer timer.Stop()
+
 	lock, err := sessionlock.Connection(ctx, master)
 	if err != nil {
 		return fmt.Errorf("lock SSH connection: %w", err)
 	}
-	defer func() { _ = lock.Close() }()
+
+	release := sync.OnceFunc(func() { _ = lock.Close() })
+	defer release()
 
 	err = master.RunStream(ctx, "exec codex app-server proxy", func(stream net.Conn) error {
 		client, err := codex.ConnectStream(ctx, stream)
@@ -113,7 +97,15 @@ func (s source) query(ctx context.Context, read func(*codex.Client) error) error
 		}
 		defer client.Close()
 
-		return read(client)
+		keep := probe && master.HasSpareSession(ctx)
+		if keep {
+			timer.Stop()
+			release()
+			// Bound SSH shutdown if the proxy stops consuming input.
+			defer timer.Reset(time.Second)
+		}
+
+		return use(client, keep)
 	})
 	if err != nil {
 		return fmt.Errorf("query Codex proxy: %w", err)

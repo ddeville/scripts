@@ -4,11 +4,13 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -24,8 +26,19 @@ func (e *RPCError) Error() string { return e.Message }
 
 // Client sends sequential requests over an app-server connection.
 type Client struct {
-	conn *websocket.Conn
-	id   int
+	conn    *websocket.Conn
+	id      int
+	replies chan response
+	changed chan struct{}
+	done    chan struct{}
+	readErr error
+}
+
+type response struct {
+	ID     int
+	Method string
+	Result json.RawMessage
+	Error  *RPCError
 }
 
 // Connect opens the local daemon's control socket.
@@ -72,7 +85,12 @@ func ConnectStream(ctx context.Context, stream net.Conn) (*Client, error) {
 	}
 
 	conn.SetReadLimit(16 << 20)
-	client := &Client{conn: conn}
+	client := &Client{
+		conn: conn, replies: make(chan response, 1),
+		changed: make(chan struct{}, 1), done: make(chan struct{}),
+	}
+
+	go client.receive(ctx)
 
 	err = client.call(ctx, "initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "tmux_agent_status", "version": "1.0.0"},
@@ -93,6 +111,46 @@ func ConnectStream(ctx context.Context, stream net.Conn) (*Client, error) {
 // Close releases the connection without waiting for a closing handshake.
 func (c *Client) Close() { _ = c.conn.CloseNow() }
 
+// Changed coalesces notifications that invalidate the conversation list.
+func (c *Client) Changed() <-chan struct{} { return c.changed }
+
+// Done closes when the app server disconnects, including between requests.
+func (c *Client) Done() <-chan struct{} { return c.done }
+
+// Err reports the reason Done closed.
+func (c *Client) Err() error {
+	<-c.done
+	return c.readErr
+}
+
+func (c *Client) receive(ctx context.Context) {
+	defer close(c.done)
+
+	for {
+		var msg response
+		if err := wsjson.Read(ctx, c.conn, &msg); err != nil {
+			c.readErr = fmt.Errorf("read Codex stream: %w", err)
+			return
+		}
+
+		switch msg.Method {
+		case "":
+			select {
+			case c.replies <- msg:
+			default:
+				c.readErr = fmt.Errorf("%w: unexpected extra Codex reply", os.ErrInvalid)
+				return
+			}
+		case "thread/started", "thread/closed", "thread/archived", "thread/deleted",
+			"thread/status/changed", "thread/readState/changed", "thread/name/updated":
+			select {
+			case c.changed <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
 func (c *Client) call(ctx context.Context, method string, params any, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -104,29 +162,26 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 		return fmt.Errorf("send %s: %w", method, err)
 	}
 
-	for {
-		var response struct {
-			ID     int
-			Result json.RawMessage
-			Error  *RPCError
-		}
-		if err := wsjson.Read(ctx, c.conn, &response); err != nil {
-			return fmt.Errorf("receive %s: %w", method, err)
-		}
-
-		if response.ID != c.id {
-			continue
+	select {
+	case <-ctx.Done():
+		c.Close()
+		return fmt.Errorf("receive %s: %w", method, ctx.Err())
+	case <-c.done:
+		return c.readErr
+	case reply := <-c.replies:
+		if reply.ID != c.id {
+			return fmt.Errorf("%w: incorrect reply ID for %s", os.ErrInvalid, method)
 		}
 
-		if response.Error != nil {
-			return response.Error
+		if reply.Error != nil {
+			return reply.Error
 		}
 
 		if result == nil {
 			return nil
 		}
 
-		if err := json.Unmarshal(response.Result, result); err != nil {
+		if err := json.Unmarshal(reply.Result, result); err != nil {
 			return fmt.Errorf("decode %s: %w", method, err)
 		}
 
@@ -212,6 +267,12 @@ func (c *Client) ReadHistory(ctx context.Context, id string) (History, error) {
 	err := c.call(ctx, "thread/turns/list", map[string]any{
 		"threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "summary",
 	}, &turns)
+	// A new thread already has a path, but Codex creates its history only
+	// after the first prompt. This shares the generic invalid-request code.
+	if rpc, ok := errors.AsType[*RPCError](err); ok && strings.HasSuffix(rpc.Message, "thread/turns/list is unavailable before first user message") {
+		return data, nil
+	}
+
 	if err != nil || len(turns.Data) == 0 {
 		return data, err
 	}

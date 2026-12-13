@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/daemon"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/ui"
 	"github.com/ddeville/scripts/tools/internal/cli"
 	"github.com/ddeville/scripts/tools/internal/worktree"
@@ -97,7 +98,15 @@ func command() *cobra.Command {
 			return openThread(cmd.Context(), args[0])
 		},
 	}
-	root.AddCommand(picker, status, open)
+	serve := &cobra.Command{
+		Use:    "serve SERVER",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return daemon.Serve(cmd.Context(), args[0])
+		},
+	}
+	root.AddCommand(picker, status, open, serve)
 
 	return root
 }

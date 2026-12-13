@@ -86,7 +86,7 @@ func (m *model) beginCreate() tea.Cmd {
 	}
 
 	data := m.agents.Snapshot()
-	pending := m.area == WorktreesArea && m.hasOrigin && data.At.IsZero() && data.Err == nil
+	pending := m.area == WorktreesArea && m.hasOrigin && id == "" && (data.At.IsZero() || data.Pending) && data.Err == nil
 
 	cmd := m.worktrees.BeginCreate(source, id, pending)
 	if m.worktrees.Creating() {

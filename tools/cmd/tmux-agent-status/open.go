@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/daemon"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
@@ -22,7 +23,7 @@ func openThread(ctx context.Context, id string) error {
 		return fmt.Errorf("open agent: %w", err)
 	}
 
-	data := agents.Collect(ctx)
+	data := daemon.Snapshot(ctx, time.Time{}, false)
 	if data.Err != nil {
 		return data.Err
 	}

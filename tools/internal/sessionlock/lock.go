@@ -19,6 +19,11 @@ func Open(ctx context.Context) (*os.File, error) {
 	return acquire(ctx, "open.lock")
 }
 
+// AgentStatus serializes stale socket cleanup and status daemon startup.
+func AgentStatus(ctx context.Context) (*os.File, error) {
+	return acquire(ctx, "agent-status.lock")
+}
+
 // Host covers concurrent lookups that might resolve to the same remote path.
 func Host(ctx context.Context, host string) (*os.File, error) {
 	sum := sha256.Sum256([]byte(host))

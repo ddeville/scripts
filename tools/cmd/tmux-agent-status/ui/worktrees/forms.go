@@ -109,7 +109,7 @@ func (m *Model) updateThreadChoices() {
 		return
 	}
 
-	if form.originPending && !m.data.At.IsZero() {
+	if form.originPending && !m.data.At.IsZero() && !m.data.Pending {
 		for _, a := range m.data.Agents {
 			if a.ID == m.originThread && a.Cwd != "" {
 				form.forkID, form.forkTitle = a.ID, a.Title
