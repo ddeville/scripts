@@ -1,4 +1,4 @@
-// Package devtools installs the Linux release builds used on devboxes.
+// Package devtools defines Linux release artifacts and their metadata.
 package devtools
 
 import (
@@ -11,15 +11,16 @@ import (
 // Tool describes one upstream Linux release artifact.
 type Tool struct {
 	Name    string
-	repo    string
-	pattern string
+	Repo    string
+	Pattern string
+	GOARCH  string
 
 	// By default extract just the named executable. A package root keeps
 	// the whole tree beneath that directory ("." for the archive root).
-	packageRoot string
-	required    []string
-	versionArg  string
-	tagPrefix   string
+	PackageRoot string
+	Required    []string
+	VersionArg  string
+	TagPrefix   string
 }
 
 // Catalog takes the target's GOARCH or uname -m, which may differ from the downloader's.
@@ -29,72 +30,79 @@ func Catalog(target string) ([]Tool, error) {
 		return nil, fmt.Errorf("select Linux builds: %w", err)
 	}
 
-	return []Tool{
+	tools := []Tool{
 		{
 			Name:        "codex",
-			repo:        "openai/codex",
-			pattern:     "codex-package-" + a.Linux + "-unknown-linux-musl.tar.gz",
-			packageRoot: ".",
-			required:    []string{"codex-package.json", "bin/codex-exec-server"},
-			tagPrefix:   "rust-",
+			Repo:        "openai/codex",
+			Pattern:     "codex-package-" + a.Linux + "-unknown-linux-musl.tar.gz",
+			PackageRoot: ".",
+			Required:    []string{"codex-package.json", "bin/codex-exec-server"},
+			TagPrefix:   "rust-",
 		},
 		{
 			Name:    "eza",
-			repo:    "eza-community/eza",
-			pattern: "eza_" + a.Linux + "-unknown-linux-" + a.Pick("musl", "gnu") + ".tar.gz",
+			Repo:    "eza-community/eza",
+			Pattern: "eza_" + a.Linux + "-unknown-linux-" + a.Pick("musl", "gnu") + ".tar.gz",
 		},
 		{
 			Name:    "fd",
-			repo:    "sharkdp/fd",
-			pattern: "fd-v{version}-" + a.Linux + "-unknown-linux-musl.tar.gz",
+			Repo:    "sharkdp/fd",
+			Pattern: "fd-v{version}-" + a.Linux + "-unknown-linux-musl.tar.gz",
 		},
 		{
 			Name:    "fish",
-			repo:    "fish-shell/fish-shell",
-			pattern: "fish-{version}-linux-" + a.Linux + ".tar.xz",
+			Repo:    "fish-shell/fish-shell",
+			Pattern: "fish-{version}-linux-" + a.Linux + ".tar.xz",
 		},
 		{
 			Name:    "fzf",
-			repo:    "junegunn/fzf",
-			pattern: "fzf-{version}-linux_" + a.Go + ".tar.gz",
+			Repo:    "junegunn/fzf",
+			Pattern: "fzf-{version}-linux_" + a.Go + ".tar.gz",
 		},
 		{
 			Name:      "jq",
-			repo:      "jqlang/jq",
-			pattern:   "jq-linux-" + a.Go,
-			tagPrefix: "jq-",
+			Repo:      "jqlang/jq",
+			Pattern:   "jq-linux-" + a.Go,
+			TagPrefix: "jq-",
 		},
 		{
 			Name:        "nvim",
-			repo:        "neovim/neovim",
-			pattern:     "nvim-linux-" + a.Pick("x86_64", "arm64") + ".tar.gz",
-			packageRoot: "nvim-linux-" + a.Pick("x86_64", "arm64"),
-			required:    []string{"share/nvim/runtime/lua/vim"},
+			Repo:        "neovim/neovim",
+			Pattern:     "nvim-linux-" + a.Pick("x86_64", "arm64") + ".tar.gz",
+			PackageRoot: "nvim-linux-" + a.Pick("x86_64", "arm64"),
+			Required:    []string{"share/nvim/runtime/lua/vim"},
 		},
 		{
 			Name:    "rg",
-			repo:    "BurntSushi/ripgrep",
-			pattern: "ripgrep-{version}-" + a.Linux + "-unknown-linux-musl.tar.gz",
+			Repo:    "BurntSushi/ripgrep",
+			Pattern: "ripgrep-{version}-" + a.Linux + "-unknown-linux-musl.tar.gz",
 		},
 		{
 			Name:       "tmux",
-			repo:       "tmux/tmux-builds",
-			pattern:    "tmux-{version}-linux-" + a.Pick("x86_64", "arm64") + ".tar.gz",
-			versionArg: "-V",
+			Repo:       "tmux/tmux-builds",
+			Pattern:    "tmux-{version}-linux-" + a.Pick("x86_64", "arm64") + ".tar.gz",
+			VersionArg: "-V",
 		},
 		{
 			Name:       "zmx",
-			repo:       "neurosnap/zmx",
-			pattern:    "zmx-{version}-linux-" + a.Linux + ".tar.gz",
-			versionArg: "version",
+			Repo:       "neurosnap/zmx",
+			Pattern:    "zmx-{version}-linux-" + a.Linux + ".tar.gz",
+			VersionArg: "version",
 		},
-	}, nil
+	}
+	for i := range tools {
+		tools[i].GOARCH = a.Go
+	}
+
+	return tools, nil
 }
 
-func (t Tool) version(value string) string {
-	return strings.TrimPrefix(strings.TrimPrefix(value, t.tagPrefix), "v")
+// Version normalizes a release tag or a version reported by the executable.
+func (t Tool) Version(value string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(value, t.TagPrefix), "v")
 }
 
-func (t Tool) asset(tag string) string {
-	return strings.ReplaceAll(t.pattern, "{version}", t.version(tag))
+// Asset returns the upstream filename for a release tag.
+func (t Tool) Asset(tag string) string {
+	return strings.ReplaceAll(t.Pattern, "{version}", t.Version(tag))
 }

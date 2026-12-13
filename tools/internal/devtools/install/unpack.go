@@ -1,4 +1,4 @@
-package devtools
+package install
 
 import (
 	"archive/tar"
@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/ddeville/scripts/tools/internal/devtools"
 )
 
-func (t Tool) unpack(ctx context.Context, artifact, dir string) error {
+func unpack(ctx context.Context, t devtools.Tool, r devtools.Release, artifact, dir string) error {
 	src, err := os.Open(artifact) // #nosec G304 -- Verified artifact in the user's download cache.
 	if err != nil {
 		return fmt.Errorf("open artifact: %w", err)
@@ -26,16 +28,17 @@ func (t Tool) unpack(ctx context.Context, artifact, dir string) error {
 	}
 	defer func() { _ = root.Close() }()
 
+	asset := t.Asset(r.Tag)
 	switch {
-	case strings.HasSuffix(t.pattern, ".tar.gz"):
+	case strings.HasSuffix(asset, ".tar.gz"):
 		gz, err := gzip.NewReader(src)
 		if err != nil {
 			return fmt.Errorf("open gzip stream: %w", err)
 		}
 		defer func() { _ = gz.Close() }()
 
-		return t.extractTar(root, gz)
-	case strings.HasSuffix(t.pattern, ".tar.xz"):
+		return extractTar(t, root, gz)
+	case strings.HasSuffix(asset, ".tar.xz"):
 		cmd := exec.CommandContext(ctx, "xz", "-dc")
 		cmd.Stdin = src
 
@@ -48,7 +51,7 @@ func (t Tool) unpack(ctx context.Context, artifact, dir string) error {
 			return fmt.Errorf("start xz: %w", err)
 		}
 
-		err = t.extractTar(root, stream)
+		err = extractTar(t, root, stream)
 		_ = stream.Close()
 
 		if waitErr := cmd.Wait(); err != nil || waitErr != nil {
@@ -61,7 +64,7 @@ func (t Tool) unpack(ctx context.Context, artifact, dir string) error {
 	}
 }
 
-func (t Tool) extractTar(root *os.Root, src io.Reader) error {
+func extractTar(t devtools.Tool, root *os.Root, src io.Reader) error {
 	files := tar.NewReader(src)
 	for {
 		header, err := files.Next()
@@ -82,7 +85,7 @@ func (t Tool) extractTar(root *os.Root, src io.Reader) error {
 			continue
 		}
 
-		name, ok := t.installPath(header.Name)
+		name, ok := installPath(t, header.Name)
 		if !ok {
 			continue
 		}
@@ -93,16 +96,16 @@ func (t Tool) extractTar(root *os.Root, src io.Reader) error {
 	}
 }
 
-func (t Tool) installPath(name string) (string, bool) {
+func installPath(t devtools.Tool, name string) (string, bool) {
 	name = strings.TrimPrefix(name, "./")
 
-	switch t.packageRoot {
+	switch t.PackageRoot {
 	case "":
 		return filepath.Join("bin", t.Name), filepath.Base(name) == t.Name
 	case ".":
 		return name, true
 	default:
-		return strings.CutPrefix(name, t.packageRoot+"/")
+		return strings.CutPrefix(name, t.PackageRoot+"/")
 	}
 }
 
