@@ -29,7 +29,7 @@ func TestSnapshotKeepsSessionWithAgent(t *testing.T) {
 	wire := snapshotForWire(original)
 	wire.Agents[0], wire.Agents[1] = wire.Agents[1], wire.Agents[0]
 
-	encoded, err := json.Marshal(response{Version: "build", Snapshot: wire})
+	encoded, err := json.Marshal(response{Snapshot: wire})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,16 +51,27 @@ func TestSnapshotKeepsSessionWithAgent(t *testing.T) {
 	}
 }
 
-func TestInvalidRequestsCannotReplaceMonitor(t *testing.T) {
+func TestInvalidRequests(t *testing.T) {
 	t.Parallel()
 
 	for _, input := range []string{
-		`{"require_version":"other"}`,
-		`{"require_version":"other","snapshot":{},"detail":"id"}`,
-		`{"require_version":"other","snapshot":{"unknown":true}}`,
+		`{}`,
+		`{"snapshot":{},"detail":"id"}`,
+		`{"snapshot":{"unknown":true}}`,
 	} {
 		client, server := net.Pipe()
 		go handle(t.Context(), server, agents.NewMonitor(), "current", func() { t.Error("unexpected shutdown") })
+
+		if err := json.NewEncoder(client).Encode(hello{Version: "current"}); err != nil {
+			t.Fatal(err)
+		}
+
+		decoder := json.NewDecoder(client)
+
+		var serverHello hello
+		if err := decoder.Decode(&serverHello); err != nil || serverHello.Version != "current" {
+			t.Fatalf("unexpected monitor version: %+v, %v", serverHello, err)
+		}
 
 		if _, err := client.Write([]byte(input)); err != nil {
 			t.Fatal(err)
@@ -68,12 +79,34 @@ func TestInvalidRequestsCannotReplaceMonitor(t *testing.T) {
 
 		var reply response
 
-		err := json.NewDecoder(client).Decode(&reply)
+		err := decoder.Decode(&reply)
 		_ = client.Close()
 
-		if err != nil || reply.Error == "" || reply.Version != "current" {
+		if err != nil || reply.Error == "" {
 			t.Fatalf("got %+v, %v for %s", reply, err, input)
 		}
+	}
+}
+
+func TestExistingWatcherYieldsToNewBuild(t *testing.T) {
+	t.Parallel()
+
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		handle(t.Context(), server, agents.NewMonitor(), "new", func() { t.Error("watcher stopped the new daemon") })
+	}()
+
+	_, err := roundTrip(client, hello{Version: "old"}, request{Snapshot: &snapshotRequest{Partial: true}})
+
+	<-done
+
+	if !errors.Is(err, ErrVersionChanged) {
+		t.Fatalf("expected stale watcher to exit, got %v", err)
 	}
 }
 
@@ -118,7 +151,7 @@ func TestUpgradeWaitsForShutdown(t *testing.T) {
 		result := make(chan error, 1)
 
 		go func() {
-			_, err := roundTrip(client, request{RequireVersion: "new", Snapshot: &snapshotRequest{Partial: true}})
+			_, err := roundTrip(client, hello{Version: "new", Replace: true}, request{Snapshot: &snapshotRequest{Partial: true}})
 			result <- err
 		}()
 

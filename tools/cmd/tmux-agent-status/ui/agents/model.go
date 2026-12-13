@@ -4,6 +4,7 @@ package agents
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -62,6 +63,10 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 	case agentdata.Snapshot:
 		if msg.Err != nil {
 			m.data.Err = msg.Err
+			if errors.Is(msg.Err, daemon.ErrVersionChanged) {
+				return nil
+			}
+
 			return tick()
 		}
 

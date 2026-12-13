@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,7 +24,13 @@ func runStatus(ctx context.Context, watch bool, interval time.Duration, output, 
 		)
 
 		if detailID == "" {
-			data = daemon.Snapshot(requestCtx, time.Time{}, watch)
+			snapshot := daemon.Snapshot(requestCtx, time.Time{}, watch)
+			if watch && errors.Is(snapshot.Err, daemon.ErrVersionChanged) {
+				cancel()
+				return nil
+			}
+
+			data = snapshot
 		} else {
 			data, err = daemon.ReadDetails(requestCtx, detailID)
 		}

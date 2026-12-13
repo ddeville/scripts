@@ -16,17 +16,22 @@ import (
 )
 
 var (
-	errMonitor   = errors.New("agent monitor")
-	errReplacing = errors.New("replacing agent monitor")
-	negotiated   atomic.Bool
+	// ErrVersionChanged tells a long-lived client to yield to the installed build.
+	ErrVersionChanged = errors.New("agent monitor updated, reopen the picker")
+	errMonitor        = errors.New("agent monitor")
+	errReplacing      = errors.New("replacing agent monitor")
+	negotiated        atomic.Bool
 )
 
-// Each request selects one operation. A successful response carries the
-// corresponding result, with the build stamp shared by every response.
+// Exchange build stamps before either side decodes a build-specific message.
+type hello struct {
+	Version string `json:"version"`
+	Replace bool   `json:"replace,omitempty"`
+}
+
 type request struct {
-	RequireVersion string           `json:"require_version,omitempty"`
-	Snapshot       *snapshotRequest `json:"snapshot,omitempty"`
-	Detail         string           `json:"detail,omitempty"`
+	Snapshot *snapshotRequest `json:"snapshot,omitempty"`
+	Detail   string           `json:"detail,omitempty"`
 }
 
 type snapshotRequest struct {
@@ -35,7 +40,6 @@ type snapshotRequest struct {
 }
 
 type response struct {
-	Version  string          `json:"version"`
 	Snapshot *wireSnapshot   `json:"snapshot,omitempty"`
 	Detail   *agents.Details `json:"detail,omitempty"`
 	Error    string          `json:"error,omitempty"`
@@ -74,12 +78,6 @@ func ReadDetails(ctx context.Context, id string) (agents.Details, error) {
 }
 
 func send(ctx context.Context, req request) (response, error) {
-	// Only a fresh client can replace the daemon. An existing --watch or
-	// open picker must not undo an upgrade initiated by a newer client.
-	if !negotiated.Load() {
-		req.RequireVersion = version()
-	}
-
 	reply, err := exchange(ctx, req)
 	// Another client may have initiated replacement on a concurrent request.
 	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, errReplacing) {
@@ -109,30 +107,31 @@ func exchange(ctx context.Context, req request) (response, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	return roundTrip(conn, req)
+	// An existing watcher or picker must never undo a newer client's upgrade.
+	return roundTrip(conn, hello{Version: version(), Replace: !negotiated.Load()}, req)
 }
 
-func roundTrip(conn net.Conn, req request) (response, error) {
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return response{}, fmt.Errorf("send agent request: %w", err)
-	}
-
-	var reply response
-
+func roundTrip(conn net.Conn, client hello, req request) (response, error) {
+	encoder := json.NewEncoder(conn)
 	decoder := json.NewDecoder(conn)
 	decoder.DisallowUnknownFields()
 
-	if err := decoder.Decode(&reply); err != nil {
-		return response{}, fmt.Errorf("receive agent response: %w", err)
+	if err := encoder.Encode(client); err != nil {
+		return response{}, fmt.Errorf("send client version: %w", err)
 	}
 
-	if reply.Version == "" {
+	var server hello
+	if err := decoder.Decode(&server); err != nil {
+		return response{}, fmt.Errorf("receive monitor version: %w", err)
+	}
+
+	if server.Version == "" {
 		return response{}, fmt.Errorf("%w: missing build version", errMonitor)
 	}
 
-	if req.RequireVersion != "" && reply.Version != req.RequireVersion && reply.Error == "" {
-		if reply.Snapshot != nil || reply.Detail != nil {
-			return response{}, fmt.Errorf("%w: unexpected data from a different build", errMonitor)
+	if server.Version != client.Version {
+		if !client.Replace {
+			return response{}, ErrVersionChanged
 		}
 
 		// EOF after a mismatch means the monitor released its SSH channels
@@ -142,6 +141,15 @@ func roundTrip(conn net.Conn, req request) (response, error) {
 		}
 
 		return response{}, errReplacing
+	}
+
+	if err := encoder.Encode(req); err != nil {
+		return response{}, fmt.Errorf("send agent request: %w", err)
+	}
+
+	var reply response
+	if err := decoder.Decode(&reply); err != nil {
+		return response{}, fmt.Errorf("receive agent response: %w", err)
 	}
 
 	if !reply.matches(req) {
@@ -214,20 +222,36 @@ func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string,
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
 
-	var req request
-
+	encoder := json.NewEncoder(conn)
 	decoder := json.NewDecoder(conn)
 	decoder.DisallowUnknownFields()
 
-	reply := response{Version: build}
-	replace := false
+	var client hello
+	if err := decoder.Decode(&client); err != nil || client.Version == "" {
+		return
+	}
+
+	if err := encoder.Encode(hello{Version: build}); err != nil {
+		return
+	}
+
+	if client.Version != build {
+		if client.Replace {
+			stop()
+		}
+
+		return
+	}
+
+	var (
+		req   request
+		reply response
+	)
 
 	err := decoder.Decode(&req)
 	switch {
 	case err != nil || (req.Snapshot != nil) == (req.Detail != ""):
 		reply.Error = "expected one snapshot or detail request"
-	case req.RequireVersion != "" && req.RequireVersion != build:
-		replace = true
 	case req.Detail != "":
 		// Drop queued history requests when the selection changes.
 		go func() {
@@ -253,11 +277,5 @@ func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string,
 		reply.Snapshot = snapshotForWire(data)
 	}
 
-	if err := json.NewEncoder(conn).Encode(reply); err != nil {
-		return
-	}
-
-	if replace {
-		stop()
-	}
+	_ = encoder.Encode(reply) //nolint:errchkjson // A client can disconnect while waiting for a snapshot.
 }
