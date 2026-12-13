@@ -88,8 +88,13 @@ func TestInvalidRequests(t *testing.T) {
 	}
 }
 
-func TestExistingWatcherYieldsToNewBuild(t *testing.T) {
-	t.Parallel()
+func TestWatcherYieldsAfterFailedFirstPoll(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Cleanup(func() { attempted.Store(false) })
+
+	if first := Snapshot(t.Context(), time.Time{}, true); first.Err == nil {
+		t.Fatal("expected the first poll to fail without tmux")
+	}
 
 	client, server := net.Pipe()
 	defer func() { _ = client.Close() }()
@@ -101,7 +106,7 @@ func TestExistingWatcherYieldsToNewBuild(t *testing.T) {
 		handle(t.Context(), server, agents.NewMonitor(), "new", func() { t.Error("watcher stopped the new daemon") })
 	}()
 
-	_, err := roundTrip(client, hello{Version: "old"}, request{Snapshot: &snapshotRequest{Partial: true}})
+	_, err := roundTrip(client, clientHello(), request{Snapshot: &snapshotRequest{Partial: true}})
 
 	<-done
 

@@ -20,21 +20,22 @@ import (
 
 // Model owns agent snapshots, filtering, selection, and activity requests.
 type Model struct {
-	Panel                                           panel.Model
-	tasks                                           *tui.Tasks
-	data                                            agentdata.Snapshot
-	selected, initialPane, originPane, originThread string
-	filter                                          int
-	activity                                        activity
-	activityGeneration                              uint64
-	activityCancel                                  context.CancelFunc
+	Panel                              panel.Model
+	tasks                              *tui.Tasks
+	data                               agentdata.Snapshot
+	selected, originPane, originThread string
+	selectOrigin                       bool
+	filter                             int
+	activity                           activity
+	activityGeneration                 uint64
+	activityCancel                     context.CancelFunc
 }
 
 type tickMsg struct{}
 
 // New starts the section with the originating pane as its initial selection.
 func New(pane string, tasks *tui.Tasks) Model {
-	return Model{Panel: panel.New(), initialPane: pane, originPane: pane, tasks: tasks}
+	return Model{Panel: panel.New(), originPane: pane, selectOrigin: pane != "", tasks: tasks}
 }
 
 // Snapshot returns the last known agent data and connection state.
@@ -93,7 +94,7 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 			m.updateAgentDetails()
 		}
 	case tea.KeyPressMsg:
-		m.initialPane = ""
+		m.selectOrigin = false
 
 		if key.Matches(msg, Keys.NextFilter, Keys.PreviousFilter, Keys.Attention) {
 			return m.changeFilter(ctx, msg)
@@ -216,19 +217,9 @@ func (m *Model) updateAgents(ctx context.Context) tea.Cmd {
 	}
 
 	selected := m.selected
-	if m.initialPane != "" {
-		for _, a := range filtered {
-			if slices.Contains(a.Panes, m.initialPane) {
-				selected = a.ID
-				m.initialPane = ""
-
-				break
-			}
-		}
-
-		if !m.data.Pending {
-			m.initialPane = ""
-		}
+	if m.selectOrigin && m.originThread != "" {
+		selected = m.originThread
+		m.selectOrigin = false
 	}
 
 	m.Panel.List.SetItems(items, selected)

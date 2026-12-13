@@ -20,13 +20,19 @@ var (
 	ErrVersionChanged = errors.New("agent monitor updated, reopen the picker")
 	errMonitor        = errors.New("agent monitor")
 	errReplacing      = errors.New("replacing agent monitor")
-	negotiated        atomic.Bool
+	attempted         atomic.Bool
 )
 
 // Exchange build stamps before either side decodes a build-specific message.
 type hello struct {
 	Version string `json:"version"`
 	Replace bool   `json:"replace,omitempty"`
+}
+
+// Only the first attempt can replace a daemon. A watcher can outlive a
+// binary upgrade while waiting for tmux to start.
+func clientHello() hello {
+	return hello{Version: version(), Replace: !attempted.Swap(true)}
 }
 
 type request struct {
@@ -88,8 +94,6 @@ func send(ctx context.Context, req request) (response, error) {
 		return response{}, err
 	}
 
-	negotiated.Store(true)
-
 	if reply.Error != "" {
 		return response{}, fmt.Errorf("%w: %s", errMonitor, reply.Error)
 	}
@@ -98,6 +102,8 @@ func send(ctx context.Context, req request) (response, error) {
 }
 
 func exchange(ctx context.Context, req request) (response, error) {
+	client := clientHello()
+
 	conn, err := connect(ctx)
 	if err != nil {
 		return response{}, err
@@ -107,8 +113,7 @@ func exchange(ctx context.Context, req request) (response, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	// An existing watcher or picker must never undo a newer client's upgrade.
-	return roundTrip(conn, hello{Version: version(), Replace: !negotiated.Load()}, req)
+	return roundTrip(conn, client, req)
 }
 
 func roundTrip(conn net.Conn, client hello, req request) (response, error) {
