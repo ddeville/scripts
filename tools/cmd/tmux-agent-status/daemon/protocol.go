@@ -21,46 +21,46 @@ var (
 	negotiated   atomic.Bool
 )
 
+// Each request selects one operation. A successful response carries the
+// corresponding result, with the build stamp shared by every response.
 type request struct {
-	RequireVersion string    `json:"require_version,omitempty"`
-	After          time.Time `json:"after"`
-	Partial        bool      `json:"partial"`
-	Detail         string    `json:"detail"`
+	RequireVersion string           `json:"require_version,omitempty"`
+	Snapshot       *snapshotRequest `json:"snapshot,omitempty"`
+	Detail         string           `json:"detail,omitempty"`
 }
 
-// Carry private picker metadata separately to keep status --watch JSON stable.
+type snapshotRequest struct {
+	After   time.Time `json:"after,omitzero"`
+	Partial bool      `json:"partial,omitempty"`
+}
+
 type response struct {
-	Version  string           `json:"version"`
-	Data     *agents.Snapshot `json:"data,omitempty"`
-	At       time.Time        `json:"at,omitzero"`
-	Pending  bool             `json:"pending,omitempty"`
-	Sessions []int            `json:"sessions,omitempty"`
-	Details  *agents.Details  `json:"details,omitempty"`
-	Error    string           `json:"error,omitempty"`
+	Version  string          `json:"version"`
+	Snapshot *wireSnapshot   `json:"snapshot,omitempty"`
+	Detail   *agents.Details `json:"detail,omitempty"`
+	Error    string          `json:"error,omitempty"`
+}
+
+func (r response) matches(req request) bool {
+	if r.Error != "" {
+		return r.Snapshot == nil && r.Detail == nil
+	}
+
+	if req.Snapshot != nil {
+		return r.Snapshot != nil && r.Detail == nil
+	}
+
+	return r.Snapshot == nil && r.Detail != nil && r.Detail.ID == req.Detail
 }
 
 // Snapshot reads the shared view, optionally waiting for a change since after.
 func Snapshot(ctx context.Context, after time.Time, partial bool) agents.Snapshot {
-	reply, err := send(ctx, request{After: after, Partial: partial})
+	reply, err := send(ctx, request{Snapshot: &snapshotRequest{After: after, Partial: partial}})
 	if err != nil {
 		return agents.Unavailable(err)
 	}
 
-	data := reply.Data
-	if data == nil || len(data.Agents) != len(reply.Sessions) {
-		return agents.Unavailable(fmt.Errorf("%w: invalid agent snapshot", os.ErrInvalid))
-	}
-
-	data.At, data.Pending = reply.At, reply.Pending
-	if data.Connection.Status == "unavailable" && data.Connection.Error != nil {
-		data.Err = fmt.Errorf("%w: %s", errMonitor, *data.Connection.Error)
-	}
-
-	for i, session := range reply.Sessions {
-		data.Agents[i].SessionNumber = session
-	}
-
-	return *data
+	return reply.Snapshot.decode()
 }
 
 // ReadDetails uses the same connection as status for the selected destination.
@@ -70,11 +70,7 @@ func ReadDetails(ctx context.Context, id string) (agents.Details, error) {
 		return agents.Details{}, err
 	}
 
-	if reply.Details == nil {
-		return agents.Details{}, fmt.Errorf("%w: missing thread details", os.ErrInvalid)
-	}
-
-	return *reply.Details, nil
+	return *reply.Detail, nil
 }
 
 func send(ctx context.Context, req request) (response, error) {
@@ -122,11 +118,23 @@ func roundTrip(conn net.Conn, req request) (response, error) {
 	}
 
 	var reply response
-	if err := json.NewDecoder(conn).Decode(&reply); err != nil {
+
+	decoder := json.NewDecoder(conn)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&reply); err != nil {
 		return response{}, fmt.Errorf("receive agent response: %w", err)
 	}
 
-	if req.RequireVersion != "" && reply.Version != "" && reply.Version != req.RequireVersion {
+	if reply.Version == "" {
+		return response{}, fmt.Errorf("%w: missing build version", errMonitor)
+	}
+
+	if req.RequireVersion != "" && reply.Version != req.RequireVersion && reply.Error == "" {
+		if reply.Snapshot != nil || reply.Detail != nil {
+			return response{}, fmt.Errorf("%w: unexpected data from a different build", errMonitor)
+		}
+
 		// EOF after a mismatch means the monitor released its SSH channels
 		// and unlinked the listener. The usual startup lock elects a successor.
 		if _, err := io.Copy(io.Discard, conn); err != nil {
@@ -134,6 +142,10 @@ func roundTrip(conn net.Conn, req request) (response, error) {
 		}
 
 		return response{}, errReplacing
+	}
+
+	if !reply.matches(req) {
+		return response{}, fmt.Errorf("%w: response does not match request", errMonitor)
 	}
 
 	return reply, nil
@@ -203,22 +215,20 @@ func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string,
 	_ = conn.SetDeadline(deadline)
 
 	var req request
-	if json.NewDecoder(conn).Decode(&req) != nil {
-		return
-	}
+
+	decoder := json.NewDecoder(conn)
+	decoder.DisallowUnknownFields()
 
 	reply := response{Version: build}
-	if req.RequireVersion != "" && req.RequireVersion != build {
-		if err := json.NewEncoder(conn).Encode(reply); err != nil {
-			return
-		}
+	replace := false
 
-		stop()
-
-		return
-	}
-
-	if req.Detail != "" {
+	err := decoder.Decode(&req)
+	switch {
+	case err != nil || (req.Snapshot != nil) == (req.Detail != ""):
+		reply.Error = "expected one snapshot or detail request"
+	case req.RequireVersion != "" && req.RequireVersion != build:
+		replace = true
+	case req.Detail != "":
 		// Drop queued history requests when the selection changes.
 		go func() {
 			var b [1]byte
@@ -232,19 +242,22 @@ func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string,
 		if err != nil {
 			reply.Error = err.Error()
 		} else {
-			reply.Details = &data
+			reply.Detail = &data
 		}
-	} else {
-		data, err := m.Next(ctx, req.After, req.Partial)
+	default:
+		data, err := m.Next(ctx, req.Snapshot.After, req.Snapshot.Partial)
 		if err != nil {
 			return
 		}
 
-		reply.Data, reply.At, reply.Pending = &data, data.At, data.Pending
-		for _, a := range data.Agents {
-			reply.Sessions = append(reply.Sessions, a.SessionNumber)
-		}
+		reply.Snapshot = snapshotForWire(data)
 	}
 
-	_ = json.NewEncoder(conn).Encode(reply) //nolint:errchkjson // A client may close the picker before the reply arrives.
+	if err := json.NewEncoder(conn).Encode(reply); err != nil {
+		return
+	}
+
+	if replace {
+		stop()
+	}
 }
