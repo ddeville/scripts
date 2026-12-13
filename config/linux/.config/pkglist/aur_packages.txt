@@ -1,7 +1,6 @@
 # =============== Shell =============
 
 1password-cli
-buildifier-bin
 flamegraph
 jl
 sysz
