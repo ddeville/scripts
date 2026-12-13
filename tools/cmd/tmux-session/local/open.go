@@ -36,7 +36,7 @@ func resolveDirectory(path string) (string, error) {
 }
 
 // Open finds or creates a workspace and reports whether it was created.
-func Open(ctx context.Context, path, name string) (tmux.Session, bool, error) {
+func Open(ctx context.Context, path, name string, bare bool) (tmux.Session, bool, error) {
 	directory, err := resolveDirectory(path)
 	if err != nil {
 		return tmux.Session{}, false, err
@@ -76,7 +76,9 @@ func Open(ctx context.Context, path, name string) (tmux.Session, bool, error) {
 
 	displayName := tmux.AvailableName(sessions, name)
 
-	id, err := session.Create(ctx, session.Options{Name: displayName, Directory: directory, Workspace: workspace})
+	id, err := session.Create(ctx, session.Options{
+		Name: displayName, Directory: directory, Workspace: workspace, Bare: bare,
+	})
 	if err != nil {
 		return tmux.Session{}, false, fmt.Errorf("create workspace: %w", err)
 	}

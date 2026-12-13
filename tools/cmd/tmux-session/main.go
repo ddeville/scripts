@@ -22,13 +22,18 @@ func command() *cobra.Command {
 	var (
 		name, host, retry          string
 		launch, reply, closeTarget string
-		noSwitch                   bool
+		noSwitch, bare             bool
 	)
 
 	cmd := &cobra.Command{
-		Use:           "tmux-session <path>",
-		Short:         "Open a project in tmux, creating repo, editor, and Codex windows on first use",
-		Example:       "  tmux-session .\n  tmux-session ~/src/project --name my-project\n  tmux-session --no-switch . -n scratch\n  tmux-session --host devbox work/api",
+		Use:   "tmux-session <path>",
+		Short: "Open a local or remote tmux session with repo, editor, and Codex windows by default",
+		Example: `  tmux-session .
+  tmux-session ~/src/project --name my-project
+  tmux-session --no-switch . -n scratch
+  tmux-session --host devbox work/api
+  tmux-session -b .
+  tmux-session --bare --host devbox .`,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -69,9 +74,9 @@ func command() *cobra.Command {
 			)
 
 			if cmd.Flags().Changed("host") {
-				target, created, err = remote.Open(cmd.Context(), host, args[0], name)
+				target, created, err = remote.Open(cmd.Context(), host, args[0], name, bare)
 			} else {
-				target, created, err = local.Open(cmd.Context(), args[0], name)
+				target, created, err = local.Open(cmd.Context(), args[0], name, bare)
 			}
 
 			if err != nil {
@@ -95,6 +100,7 @@ func command() *cobra.Command {
 	cmd.SetOut(os.Stdout)
 	cmd.Flags().StringVar(&host, "host", "", "SSH destination (relative paths start in the remote home directory)")
 	cmd.Flags().StringVarP(&name, "name", "n", "", "open a named workspace for this directory (defaults to the directory name)")
+	cmd.Flags().BoolVarP(&bare, "bare", "b", false, "start with just the default shell when creating a workspace")
 	cmd.Flags().BoolVar(&noSwitch, "no-switch", false, "find or create the session without switching or attaching")
 	cmd.Flags().StringVar(&launch, "remote-pane", "", "launch or resume one pane")
 	cmd.Flags().StringVar(&reply, "pane-reply", "", "report pane startup to the caller")

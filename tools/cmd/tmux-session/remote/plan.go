@@ -52,9 +52,17 @@ func (w *window) inSession(id string) bool {
 
 var roles = []string{"repo", "editor", "codex", "shell"}
 
+type planMode uint8
+
+const (
+	openProject planMode = iota
+	openBare
+	reconnectOnly
+)
+
 // An explicit open reconciles the entire workspace, including moved panes.
 // A recovery job may only resume interrupted panes on its own connection.
-func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inventory, automatic bool) (plan, error) {
+func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inventory, mode planMode) (plan, error) {
 	var result plan
 
 	prefix := s.prefix()
@@ -66,7 +74,7 @@ func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inve
 			continue
 		}
 
-		if automatic {
+		if mode == reconnectOnly {
 			if !s.interrupted(p) {
 				continue
 			}
@@ -95,7 +103,7 @@ func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inve
 		}
 	}
 
-	if !automatic {
+	if mode != reconnectOnly {
 		for id, state := range inventory {
 			if !strings.HasPrefix(id, prefix) || attached[id] {
 				continue
@@ -117,7 +125,11 @@ func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inve
 		switch {
 		case !result.live && !moved && len(result.start) == 0 && len(result.deferred) == 0:
 			result.rebuild = true
-			result.start = []window{{role: "repo"}, {role: "editor"}, {role: "codex"}}
+			if mode == openBare {
+				result.start = []window{{role: "shell"}}
+			} else {
+				result.start = []window{{role: "repo"}, {role: "editor"}, {role: "codex"}}
+			}
 		case !result.live && (moved || len(result.start) != 0):
 			// Moved panes remain in their new homes. Leave a usable window here too.
 			if !slices.ContainsFunc(result.start, func(w window) bool { return w.inSession(s.target.ID) }) {

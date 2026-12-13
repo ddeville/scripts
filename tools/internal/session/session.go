@@ -1,4 +1,4 @@
-// Package session creates the shared repo/editor/Codex tmux layout.
+// Package session creates local tmux sessions for projects and worktrees.
 package session
 
 import (
@@ -21,6 +21,7 @@ type Options struct {
 	Directory      string
 	Workspace      string
 	DisplayName    string
+	Bare           bool
 	CodexDirectory string
 	CodexCommand   []string
 	ActiveWindow   string
@@ -45,14 +46,17 @@ func CheckTools() error {
 
 // Create starts a session and removes it if window setup fails.
 func Create(ctx context.Context, options Options) (string, error) {
-	if err := CheckTools(); err != nil {
+	first := "repo"
+	if options.Bare {
+		first = "shell"
+	} else if err := CheckTools(); err != nil {
 		return "", err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	id, err := tmux.NewSession(ctx, options.Name, "repo", options.Directory)
+	id, err := tmux.NewSession(ctx, options.Name, first, options.Directory)
 	if err != nil {
 		return "", fmt.Errorf("create session: %w", err)
 	}
@@ -80,8 +84,20 @@ func Create(ctx context.Context, options Options) (string, error) {
 		}
 	}
 
+	if !options.Bare {
+		if err := startProjectWindows(ctx, id, options); err != nil {
+			return "", err
+		}
+	}
+
+	ready = true
+
+	return id, nil
+}
+
+func startProjectWindows(ctx context.Context, id string, options Options) error {
 	if err := tmux.NewWindow(ctx, id, "editor", options.Directory, os.Getenv("EDITOR")); err != nil {
-		return "", fmt.Errorf("create editor window: %w", err)
+		return fmt.Errorf("create editor window: %w", err)
 	}
 
 	command := options.CodexCommand
@@ -90,14 +106,12 @@ func Create(ctx context.Context, options Options) (string, error) {
 	}
 
 	if err := tmux.NewWindow(ctx, id, "codex", cmp.Or(options.CodexDirectory, options.Directory), command...); err != nil {
-		return "", fmt.Errorf("create Codex window: %w", err)
+		return fmt.Errorf("create Codex window: %w", err)
 	}
 
 	if err := tmux.SelectWindow(ctx, id, cmp.Or(options.ActiveWindow, "repo")); err != nil {
-		return "", fmt.Errorf("select session window: %w", err)
+		return fmt.Errorf("select session window: %w", err)
 	}
 
-	ready = true
-
-	return id, nil
+	return nil
 }

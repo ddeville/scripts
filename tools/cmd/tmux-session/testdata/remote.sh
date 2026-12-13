@@ -210,4 +210,20 @@ local_open
 local_open >"$root/result"
 grep -q '^Reusing tmux session: r/other-2$' "$root/result"
 [[ -z $(tmux display-message -p -t r/other-2 '#{TM_REMOTE_WORKSPACE}') ]]
+
+# A shell and the management channel fit in two SSH slots. A normal reopen
+# reuses the same terminal without adding the project windows.
+configure host 2 empty
+open --bare -n scratch project
+scratch() { tmux list-panes -s -t r/scratch -F '#{@tm_terminal}'; }
+terminal=$(scratch)
+[[ $terminal == *.shell-* ]]
+open -n scratch project
+[[ $(scratch) == "$terminal" && $(tmux list-windows -t r/scratch -F '#{window_name}') == shell ]]
+
+# A local shell needs neither EDITOR nor a Codex executable.
+mkdir "$root/minimal"
+ln -s "$(command -v tmux)" "$root/minimal/tmux"
+EDITOR='' PATH="$root/minimal" "$cli" -b --no-switch -n scratch "$HOME"
+[[ $(tmux list-windows -t '=scratch' -F '#{window_name}') == shell ]]
 echo 'Remote workspace checks passed'

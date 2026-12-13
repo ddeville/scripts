@@ -124,7 +124,7 @@ func (m *management) recoverPanes(ctx context.Context) error {
 		return connectErr
 	}
 
-	plan, err := s.plan(panes, m.inventory, true)
+	plan, err := s.plan(panes, m.inventory, reconnectOnly)
 	if err != nil {
 		return err
 	}

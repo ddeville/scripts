@@ -62,7 +62,7 @@ func matchingSessions(sessions []tmux.Session, host, request, name string) (map[
 }
 
 // Open finds or creates a workspace and reconciles its remote terminals.
-func Open(ctx context.Context, host, request, name string) (tmux.Session, bool, error) {
+func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Session, bool, error) {
 	if host == "" || request == "" {
 		return tmux.Session{}, false, fmt.Errorf("%w: expected an SSH host and remote path", os.ErrInvalid)
 	}
@@ -111,7 +111,7 @@ func Open(ctx context.Context, host, request, name string) (tmux.Session, bool, 
 
 		owner := known[m.dir]
 		if err == nil && owner.target.ID == candidate.target.ID {
-			return owner.open(ctx, m, request, name)
+			return owner.open(ctx, m, request, name, bare)
 		}
 
 		m.close()
@@ -130,7 +130,7 @@ func Open(ctx context.Context, host, request, name string) (tmux.Session, bool, 
 	return tmux.Session{}, false, fmt.Errorf("%w: remote workspace changed while opening %s", os.ErrInvalid, request)
 }
 
-func (s remoteSession) open(ctx context.Context, m *management, request, name string) (tmux.Session, bool, error) {
+func (s remoteSession) open(ctx context.Context, m *management, request, name string, bare bool) (tmux.Session, bool, error) {
 	defer m.close()
 
 	if !path.IsAbs(m.dir) || !utf8.ValidString(m.dir) {
@@ -165,7 +165,12 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 		return tmux.Session{}, false, fmt.Errorf("find existing remote panes: %w", err)
 	}
 
-	plan, err := s.plan(panes, m.inventory, false)
+	mode := openProject
+	if bare {
+		mode = openBare
+	}
+
+	plan, err := s.plan(panes, m.inventory, mode)
 	if err != nil {
 		return tmux.Session{}, false, err
 	}
