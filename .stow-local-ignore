@@ -3,6 +3,7 @@
 .gitignore
 .vim-bookmarks
 ^/\.config/fish/fish_variables$
+^/\.config/gtk-3\.0/(bookmarks|servers)$
 \.ssh/ssh_auth_sock$
 __pycache__
 \.ruff_cache
