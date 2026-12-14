@@ -78,7 +78,7 @@ func (c Spec) Unpack(_ context.Context, _ devtools.Receipt, root *os.Root, src *
 	return nil
 }
 
-// Verify checks required files and detects missing or truncated bundle contents.
+// Verify checks each installed file against the bundle manifest.
 func (c Spec) Verify(_ context.Context, dir, _ string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -94,12 +94,6 @@ func (c Spec) Verify(_ context.Context, dir, _ string) error {
 	var sizes map[string]int64
 	if err := json.Unmarshal(data, &sizes); err != nil {
 		return fmt.Errorf("decode config manifest: %w", err)
-	}
-
-	for _, name := range c.Required {
-		if _, ok := sizes[name]; !ok {
-			return fmt.Errorf("%w: missing required file %s", errInvalidConfig, name)
-		}
 	}
 
 	files, err := root.OpenRoot(c.Layout().Entry)

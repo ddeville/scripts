@@ -15,16 +15,15 @@ import (
 func TestConfigRepair(t *testing.T) {
 	t.Parallel()
 
-	const extra = "plugins/extra.lua"
+	const extra = "extras/theme"
 
 	builds := 0
 	spec := config.Spec{
-		Name:     "editor",
-		Required: []string{"init.lua"},
+		Name: "sample",
 		Pack: func(_ context.Context, _ string, dst *tar.Writer) error {
 			builds++
 
-			for _, name := range []string{"init.lua", extra} {
+			for _, name := range []string{"settings", extra} {
 				if err := dst.WriteHeader(&tar.Header{Name: name, Mode: 0o644}); err != nil {
 					return fmt.Errorf("write %s: %w", name, err)
 				}

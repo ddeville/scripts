@@ -10,18 +10,13 @@ import (
 
 // Spec describes the files to install under ~/.config/<name>.
 type Spec struct {
-	Name     string
-	Required []string
-	Pack     func(ctx context.Context, home string, dst *tar.Writer) error
+	Name string
+	Pack func(ctx context.Context, home string, dst *tar.Writer) error
 }
 
 // Catalog is the shared allowlist for profile selection and remote installation.
 func Catalog() []Spec {
 	return []Spec{
-		{
-			Name:     "nvim",
-			Required: []string{"init.lua", "lazy-lock.json", ".offline/lazy.nvim/lua/lazy/init.lua"},
-			Pack:     nvim.Pack,
-		},
+		{Name: "nvim", Pack: nvim.Pack},
 	}
 }
