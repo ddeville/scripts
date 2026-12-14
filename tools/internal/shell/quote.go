@@ -22,3 +22,13 @@ func Join(args ...string) string {
 
 	return line.String()
 }
+
+// RemoteScript runs a POSIX script with user-installed tools available even
+// when the SSH login shell skips its interactive startup files.
+func RemoteScript(script string, args ...string) string {
+	const setup = `set -eu
+export PATH="$HOME/.local/bin${PATH:+:$PATH}"
+`
+
+	return "exec sh -c " + Join(append([]string{setup + script, "sh"}, args...)...)
+}

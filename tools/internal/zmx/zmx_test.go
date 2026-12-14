@@ -26,6 +26,7 @@ func TestInventory(t *testing.T) {
 
 func TestAttachReservesExit255ForSSH(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 
 	if err := os.WriteFile(filepath.Join(dir, "zmx"), []byte("#!/bin/sh\nexit \"$TEST_EXIT\"\n"), 0o700); err != nil {

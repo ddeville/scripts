@@ -13,7 +13,8 @@ root=$(mktemp -d /tmp/tm-test.XXXXXXXX)
 unset TMUX TMUX_PANE TMUX_SSH_AUTH_SOCK SSH_AUTH_SOCK SSH_CONNECTION TM_REMOTE_WORKSPACE ZMX_SESSION ZMX_SESSION_PREFIX
 export HOME="$root/client" TMUX_TMPDIR="$root/client" SHELL=/bin/sh TERM=xterm-256color
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" ZMX_DIR="$root/zmx"
-mkdir -p "$HOME" "$root/bin" "$root/server/project" "$root/server/other"
+mkdir -p "$HOME" "$root/bin" "$root/server/.local" "$root/server/project" "$root/server/other"
+ln -s "$root/bin" "$root/server/.local/bin"
 ssh=$(command -v ssh)
 sshd=$(command -v sshd)
 zmx=$(command -v zmx)
@@ -59,7 +60,7 @@ KbdInteractiveAuthentication no
 PermitUserRC no
 DisableForwarding yes
 MaxSessions ${2:-4}
-SetEnv HOME=$root/server XDG_CONFIG_HOME=$root/server/.config PATH=$root/bin:/usr/local/bin:/usr/bin:/bin ZMX_DIR=$root/${3:-zmx} EDITOR=editor
+SetEnv HOME=$root/server XDG_CONFIG_HOME=$root/server/.config PATH=/usr/bin:/bin ZMX_DIR=$root/${3:-zmx} EDITOR=editor
 EOF
 }
 configure

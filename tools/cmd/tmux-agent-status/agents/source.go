@@ -10,6 +10,7 @@ import (
 
 	"github.com/ddeville/scripts/tools/internal/codex"
 	"github.com/ddeville/scripts/tools/internal/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
@@ -90,7 +91,9 @@ func (s source) query(ctx context.Context, probe bool, use func(*codex.Client, b
 	release := sync.OnceFunc(func() { _ = lock.Close() })
 	defer release()
 
-	err = master.RunStream(ctx, "exec codex app-server proxy", func(stream net.Conn) error {
+	command := shell.RemoteScript("exec codex app-server proxy")
+
+	err = master.RunStream(ctx, command, func(stream net.Conn) error {
 		client, err := codex.ConnectStream(ctx, stream)
 		if err != nil {
 			return fmt.Errorf("open daemon: %w", err)

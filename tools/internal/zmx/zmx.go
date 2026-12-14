@@ -83,12 +83,11 @@ func NewID(prefix, role string) string {
 
 func command(script string, args ...string) string {
 	// The login's XDG_RUNTIME_DIR can disappear when SSH disconnects.
-	const setup = `set -eu
-unset ZMX_SESSION ZMX_SESSION_PREFIX
+	const setup = `unset ZMX_SESSION ZMX_SESSION_PREFIX
 export ZMX_DIR="${ZMX_DIR:-$HOME/.cache/tm-zmx}" ZMX_DIR_MODE=0700 ZMX_LOG_MODE=0600
 `
 
-	return "exec sh -c " + shell.Join(append([]string{setup + script, "sh"}, args...)...)
+	return shell.RemoteScript(setup+script, args...)
 }
 
 // Inspect resolves a workspace and holds one SSH session during pane startup.
