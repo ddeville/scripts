@@ -42,24 +42,6 @@ type Artifact struct {
 	url     string
 }
 
-// Download prepares an offline cache without executing the target binary.
-func (d *Downloader) Download(ctx context.Context, t devtools.Tool) (Artifact, error) {
-	a, err := d.Resolve(ctx, t, false)
-	if err != nil {
-		return Artifact{}, err
-	}
-
-	if err := d.Fetch(ctx, a); err != nil {
-		return Artifact{}, err
-	}
-
-	if err := a.Publish(); err != nil {
-		return Artifact{}, err
-	}
-
-	return a, nil
-}
-
 // Resolve reads release metadata so an up-to-date installation can skip the download.
 func (d *Downloader) Resolve(ctx context.Context, t devtools.Tool, offline bool) (Artifact, error) {
 	dir := filepath.Join(d.Cache, "linux-"+t.GOARCH, t.Name)
