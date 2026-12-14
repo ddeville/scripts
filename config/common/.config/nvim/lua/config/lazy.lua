@@ -23,6 +23,10 @@ local spec = {
   { import = 'config.plugins' },
 }
 local opts = {
+  local_spec = false,
+  rocks = {
+    enabled = false,
+  },
   change_detection = {
     enabled = true,
     notify = false,
@@ -41,9 +45,7 @@ if vim.g.nvim_offline then
     return vim.fn.isdirectory(root .. name) == 1
   end
 
-  opts.local_spec = false
   opts.install = { missing = false }
-  opts.rocks = { enabled = false }
   opts.defaults = {
     cond = function(plugin)
       -- Top-level plugins opt in. Lazy keeps dependencies of the selected plugins.
