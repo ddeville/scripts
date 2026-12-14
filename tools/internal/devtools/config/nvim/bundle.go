@@ -5,7 +5,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,39 +19,30 @@ import (
 	"strings"
 )
 
-//go:embed plugins.lua
-var pluginsLua string
-
-type selection struct {
-	Root    string            `json:"root"`
-	Plugins map[string]string `json:"plugins"`
+type lockfile map[string]struct {
+	Commit string `json:"commit"`
 }
 
-// Pack includes tracked configuration files and the locked plugin trees.
+// Pack includes the tracked configuration and every plugin pinned by lazy-lock.json.
 // A fixed order and normalized tar headers keep the digest independent of mtimes.
 func Pack(ctx context.Context, home string, tw *tar.Writer) error {
 	config := filepath.Join(home, "scripts/config/common/.config/nvim")
-	cmd := exec.CommandContext(ctx, "nvim", "-l", "-", config) // #nosec G204 -- Embedded resolver with the local config path as an argument.
-	cmd.Stdin = strings.NewReader(pluginsLua)
-	cmd.Env = append(cmd.Environ(), "NVIM_APPNAME=nvim", "NVIM_LOG_FILE="+os.DevNull)
 
-	out, err := cmd.Output()
+	plugins, err := addConfig(ctx, tw, config)
 	if err != nil {
-		return commandError("resolve offline Neovim plugins", err)
-	}
-
-	var selected selection
-	if err := json.Unmarshal(out, &selected); err != nil {
-		return fmt.Errorf("decode Neovim plugin selection: %w", err)
-	}
-
-	if err := addConfig(ctx, tw, config); err != nil {
 		return err
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(selected.Plugins)) {
-		rev := selected.Plugins[name]
-		if err := addPlugin(ctx, tw, selected.Root, name, rev); err != nil {
+	data := os.Getenv("XDG_DATA_HOME")
+	if !filepath.IsAbs(data) {
+		data = filepath.Join(home, ".local", "share")
+	}
+
+	root := filepath.Join(data, "nvim", "lazy")
+
+	for _, name := range slices.Sorted(maps.Keys(plugins)) {
+		rev := plugins[name].Commit
+		if err := addPlugin(ctx, tw, root, name, rev); err != nil {
 			return fmt.Errorf("package %s at %s: %w", name, rev, err)
 		}
 	}
@@ -60,33 +50,45 @@ func Pack(ctx context.Context, home string, tw *tar.Writer) error {
 	return nil
 }
 
-func addConfig(ctx context.Context, tw *tar.Writer, dir string) error {
+func addConfig(ctx context.Context, tw *tar.Writer, dir string) (lockfile, error) {
 	cmd := exec.CommandContext(ctx, "git", "ls-files", "-z")
 	cmd.Dir = dir
 
 	files, err := cmd.Output()
 	if err != nil {
-		return commandError("list tracked Neovim configuration", err)
+		return nil, commandError("list tracked Neovim configuration", err)
 	}
 
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return fmt.Errorf("open Neovim configuration: %w", err)
+		return nil, fmt.Errorf("open Neovim configuration: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+
+	var plugins lockfile
 
 	for name := range strings.SplitSeq(strings.TrimSuffix(string(files), "\x00"), "\x00") {
 		data, err := root.ReadFile(name)
 		if err != nil {
-			return fmt.Errorf("read Neovim configuration %s: %w", name, err)
+			return nil, fmt.Errorf("read Neovim configuration %s: %w", name, err)
+		}
+
+		if name == "lazy-lock.json" {
+			if err := json.Unmarshal(data, &plugins); err != nil {
+				return nil, fmt.Errorf("decode lazy-lock.json: %w", err)
+			}
 		}
 
 		if err := addFile(tw, name, 0o644, int64(len(data)), bytes.NewReader(data)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return nil
+	if _, ok := plugins["lazy.nvim"]; !ok {
+		return nil, fmt.Errorf("%w: missing lazy.nvim in lazy-lock.json", os.ErrInvalid)
+	}
+
+	return plugins, nil
 }
 
 var commit = regexp.MustCompile(`^[a-f0-9]{40}$`)
