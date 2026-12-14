@@ -2,6 +2,7 @@
 .gitkeep
 .gitignore
 .vim-bookmarks
+^/\.config/fish/fish_variables$
 \.ssh/ssh_auth_sock$
 __pycache__
 \.ruff_cache
