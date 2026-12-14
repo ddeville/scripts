@@ -10,6 +10,7 @@ require (
 	github.com/coder/websocket v1.8.16
 	github.com/muesli/cancelreader v0.2.2
 	github.com/spf13/cobra v1.10.2
+	go.yaml.in/yaml/v3 v3.0.5
 	tailscale.com v1.106.5
 )
 

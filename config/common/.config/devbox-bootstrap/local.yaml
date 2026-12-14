@@ -1,0 +1,12 @@
+mode: local
+tools:
+  - codex
+  - eza
+  - fd
+  - fish
+  - fzf
+  - jq
+  - nvim
+  - rg
+  - tmux
+  - zmx

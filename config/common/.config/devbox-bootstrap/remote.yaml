@@ -1,0 +1,11 @@
+mode: remote
+tools:
+  - codex
+  - eza
+  - fd
+  - fish
+  - fzf
+  - jq
+  - nvim
+  - rg
+  - zmx
