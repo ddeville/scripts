@@ -11,11 +11,14 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/ddeville/scripts/tools/internal/devtools/config"
 )
 
 type profile struct {
-	Mode  string   `yaml:"mode"`
-	Tools []string `yaml:"tools"`
+	Mode    string   `yaml:"mode"`
+	Tools   []string `yaml:"tools"`
+	Configs []string `yaml:"configs"`
 }
 
 var (
@@ -57,21 +60,21 @@ func loadProfile(home, name string, knownTools []string) (profile, error) {
 		return profile{}, fmt.Errorf("%w: invalid name %q", errProfile, name)
 	}
 
-	config := os.Getenv("XDG_CONFIG_HOME")
-	if !filepath.IsAbs(config) {
-		config = filepath.Join(home, ".config")
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(home, ".config")
 	}
 
 	file := filepath.Join("devbox-bootstrap", name+".yaml")
 
-	f, err := os.DirFS(config).Open(file)
+	f, err := os.DirFS(dir).Open(file)
 	if errors.Is(err, os.ErrNotExist) {
 		// A fresh devbox can run the installer before stow-config.
-		config = filepath.Join(home, "scripts/config/common/.config")
-		f, err = os.DirFS(config).Open(file)
+		dir = filepath.Join(home, "scripts/config/common/.config")
+		f, err = os.DirFS(dir).Open(file)
 	}
 
-	path := filepath.Join(config, file)
+	path := filepath.Join(dir, file)
 	if err != nil {
 		return profile{}, fmt.Errorf("load %s: %w", path, err)
 	}
@@ -94,13 +97,20 @@ func loadProfile(home, name string, knownTools []string) (profile, error) {
 		return profile{}, fmt.Errorf("%w: expected mode local or remote in %s", errProfile, path)
 	}
 
-	if len(p.Tools) == 0 {
-		return profile{}, fmt.Errorf("%w: no tools in %s", errProfile, path)
+	if len(p.Tools) == 0 && len(p.Configs) == 0 {
+		return profile{}, fmt.Errorf("%w: no tools or configs in %s", errProfile, path)
 	}
 
 	for _, tool := range p.Tools {
 		if !slices.Contains(knownTools, tool) {
 			return profile{}, fmt.Errorf("%w: unknown tool %q in %s", errProfile, tool, path)
+		}
+	}
+
+	configs := config.Catalog()
+	for _, name := range p.Configs {
+		if !slices.ContainsFunc(configs, func(s config.Spec) bool { return s.Name == name }) {
+			return profile{}, fmt.Errorf("%w: unknown config %q in %s", errProfile, name, path)
 		}
 	}
 

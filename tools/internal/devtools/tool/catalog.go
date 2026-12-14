@@ -1,15 +1,10 @@
-// Package devtools defines Linux release artifacts and their metadata.
-package devtools
+// Package tool defines the Linux executables available to devbox profiles.
+package tool
 
-import (
-	"fmt"
-	"strings"
+import "github.com/ddeville/scripts/tools/internal/devtools/arch"
 
-	"github.com/ddeville/scripts/tools/internal/devtools/arch"
-)
-
-// Tool describes one upstream Linux release artifact.
-type Tool struct {
+// Spec describes one upstream Linux release artifact.
+type Spec struct {
 	Name    string
 	Repo    string
 	Pattern string
@@ -23,14 +18,9 @@ type Tool struct {
 	TagPrefix   string
 }
 
-// Catalog takes the target's GOARCH or uname -m, which may differ from the downloader's.
-func Catalog(target string) ([]Tool, error) {
-	a, err := arch.Parse(target)
-	if err != nil {
-		return nil, fmt.Errorf("select Linux builds: %w", err)
-	}
-
-	tools := []Tool{
+// Catalog selects release assets for the target machine.
+func Catalog(a arch.Names) []Spec {
+	tools := []Spec{
 		{
 			Name:        "codex",
 			Repo:        "openai/codex",
@@ -94,15 +84,5 @@ func Catalog(target string) ([]Tool, error) {
 		tools[i].GOARCH = a.Go
 	}
 
-	return tools, nil
-}
-
-// Version normalizes a release tag or a version reported by the executable.
-func (t Tool) Version(value string) string {
-	return strings.TrimPrefix(strings.TrimPrefix(value, t.TagPrefix), "v")
-}
-
-// Asset returns the upstream filename for a release tag.
-func (t Tool) Asset(tag string) string {
-	return strings.ReplaceAll(t.Pattern, "{version}", t.Version(tag))
+	return tools
 }

@@ -8,15 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/ddeville/scripts/tools/internal/devtools"
 )
 
-func unpack(ctx context.Context, t devtools.Tool, r devtools.Release, artifact, dir string) error {
-	src, err := os.Open(artifact) // #nosec G304 -- Verified artifact in the user's download cache.
+func unpack(ctx context.Context, pkg Package, r devtools.Receipt, artifact, dir string) error {
+	src, err := os.Open(artifact) // #nosec G304 -- The installer supplies a local cache or staging path.
 	if err != nil {
 		return fmt.Errorf("open artifact: %w", err)
 	}
@@ -28,43 +26,29 @@ func unpack(ctx context.Context, t devtools.Tool, r devtools.Release, artifact, 
 	}
 	defer func() { _ = root.Close() }()
 
-	asset := t.Asset(r.Tag)
-	switch {
-	case strings.HasSuffix(asset, ".tar.gz"):
-		gz, err := gzip.NewReader(src)
-		if err != nil {
-			return fmt.Errorf("open gzip stream: %w", err)
-		}
-		defer func() { _ = gz.Close() }()
-
-		return extractTar(t, root, gz)
-	case strings.HasSuffix(asset, ".tar.xz"):
-		cmd := exec.CommandContext(ctx, "xz", "-dc")
-		cmd.Stdin = src
-
-		stream, err := cmd.StdoutPipe()
-		if err != nil {
-			return fmt.Errorf("open xz stream: %w", err)
-		}
-
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("start xz: %w", err)
-		}
-
-		err = extractTar(t, root, stream)
-		_ = stream.Close()
-
-		if waitErr := cmd.Wait(); err != nil || waitErr != nil {
-			return fmt.Errorf("extract tar.xz: %w", errors.Join(err, waitErr))
-		}
-
-		return nil
-	default:
-		return extractFile(root, filepath.Join("bin", t.Name), src, 0o755)
+	if err := pkg.Unpack(ctx, r, root, src); err != nil {
+		return fmt.Errorf("unpack %s: %w", pkg.ID().Name, err)
 	}
+
+	return nil
 }
 
-func extractTar(t devtools.Tool, root *os.Root, src io.Reader) error {
+// EntryFunc reads one regular file from a tar stream before the next header.
+type EntryFunc func(h *tar.Header, src io.Reader) error
+
+// ExtractGzip decompresses a gzip-compressed tar archive.
+func ExtractGzip(src io.Reader, extract EntryFunc) error {
+	gz, err := gzip.NewReader(src)
+	if err != nil {
+		return fmt.Errorf("open gzip stream: %w", err)
+	}
+	defer func() { _ = gz.Close() }()
+
+	return ExtractTar(gz, extract)
+}
+
+// ExtractTar visits regular files in archive order.
+func ExtractTar(src io.Reader, extract EntryFunc) error {
 	files := tar.NewReader(src)
 	for {
 		header, err := files.Next()
@@ -85,31 +69,14 @@ func extractTar(t devtools.Tool, root *os.Root, src io.Reader) error {
 			continue
 		}
 
-		name, ok := installPath(t, header.Name)
-		if !ok {
-			continue
-		}
-
-		if err := extractFile(root, name, files, header.FileInfo().Mode().Perm()&0o755); err != nil {
+		if err := extract(header, files); err != nil {
 			return err
 		}
 	}
 }
 
-func installPath(t devtools.Tool, name string) (string, bool) {
-	name = strings.TrimPrefix(name, "./")
-
-	switch t.PackageRoot {
-	case "":
-		return filepath.Join("bin", t.Name), filepath.Base(name) == t.Name
-	case ".":
-		return name, true
-	default:
-		return strings.CutPrefix(name, t.PackageRoot+"/")
-	}
-}
-
-func extractFile(root *os.Root, path string, src io.Reader, mode os.FileMode) error {
+// ExtractFile creates a new file beneath the staging root.
+func ExtractFile(root *os.Root, path string, src io.Reader, mode os.FileMode) error {
 	if err := root.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}

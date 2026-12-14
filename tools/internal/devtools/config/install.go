@@ -1,0 +1,123 @@
+package config
+
+import (
+	"archive/tar"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/ddeville/scripts/tools/internal/devtools"
+	"github.com/ddeville/scripts/tools/internal/devtools/install"
+)
+
+var errInvalidConfig = errors.New("invalid configuration")
+
+// ID distinguishes the configuration from a tool with the same name.
+func (c Spec) ID() install.ID { return install.ID{Kind: "config", Name: c.Name} }
+
+// Layout keeps the receipt and manifest outside the linked configuration.
+func (c Spec) Layout() install.Layout {
+	return install.Layout{
+		Link:   filepath.Join(".config", c.Name),
+		Parent: filepath.Join("configs", c.Name),
+		Entry:  filepath.Join("config", c.Name),
+	}
+}
+
+// Version validates the digest and shortens it for display and directory names.
+func (c Spec) Version(r devtools.Receipt) (string, error) {
+	if r.Tag != "" || !devtools.ValidDigest(r.Digest) {
+		return "", fmt.Errorf("%w: expected a configuration digest", errInvalidConfig)
+	}
+
+	return strings.TrimPrefix(r.Digest, "sha256:")[:12], nil
+}
+
+// Unpack extracts the bundle and records the files to check on subsequent runs.
+func (c Spec) Unpack(_ context.Context, _ devtools.Receipt, root *os.Root, src *os.File) error {
+	entry := c.Layout().Entry
+	if err := root.MkdirAll(entry, 0o700); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+
+	files, err := root.OpenRoot(entry)
+	if err != nil {
+		return fmt.Errorf("open config directory: %w", err)
+	}
+	defer func() { _ = files.Close() }()
+
+	sizes := make(map[string]int64)
+
+	err = install.ExtractGzip(src, func(h *tar.Header, data io.Reader) error {
+		if err := install.ExtractFile(files, h.Name, data, h.FileInfo().Mode().Perm()&0o755); err != nil {
+			return fmt.Errorf("extract config file: %w", err)
+		}
+
+		sizes[h.Name] = h.Size
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read %s bundle: %w", c.Name, err)
+	}
+
+	data, err := json.Marshal(sizes)
+	if err != nil {
+		return fmt.Errorf("encode config manifest: %w", err)
+	}
+
+	if err := root.WriteFile("files.json", data, 0o600); err != nil {
+		return fmt.Errorf("write config manifest: %w", err)
+	}
+
+	return nil
+}
+
+// Verify checks required files and detects missing or truncated bundle contents.
+func (c Spec) Verify(_ context.Context, dir, _ string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open configuration: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	data, err := root.ReadFile("files.json")
+	if err != nil {
+		return fmt.Errorf("read config manifest: %w", err)
+	}
+
+	var sizes map[string]int64
+	if err := json.Unmarshal(data, &sizes); err != nil {
+		return fmt.Errorf("decode config manifest: %w", err)
+	}
+
+	for _, name := range c.Required {
+		if _, ok := sizes[name]; !ok {
+			return fmt.Errorf("%w: missing required file %s", errInvalidConfig, name)
+		}
+	}
+
+	files, err := root.OpenRoot(c.Layout().Entry)
+	if err != nil {
+		return fmt.Errorf("open config files: %w", err)
+	}
+	defer func() { _ = files.Close() }()
+
+	for name, size := range sizes {
+		info, err := files.Lstat(name)
+		if err != nil {
+			return fmt.Errorf("check config file %s: %w", name, err)
+		}
+
+		if !info.Mode().IsRegular() || info.Size() != size {
+			return fmt.Errorf("%w: unexpected config file %s", errInvalidConfig, name)
+		}
+	}
+
+	return nil
+}

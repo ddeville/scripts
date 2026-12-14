@@ -12,8 +12,11 @@ import (
 	"runtime"
 
 	"github.com/ddeville/scripts/tools/internal/devtools"
+	"github.com/ddeville/scripts/tools/internal/devtools/arch"
+	"github.com/ddeville/scripts/tools/internal/devtools/config"
 	"github.com/ddeville/scripts/tools/internal/devtools/install"
 	"github.com/ddeville/scripts/tools/internal/devtools/remote"
+	"github.com/ddeville/scripts/tools/internal/devtools/tool"
 )
 
 func main() {
@@ -29,21 +32,26 @@ func serve(ctx context.Context) error {
 		return fmt.Errorf("find remote home: %w", err)
 	}
 
-	catalog, err := devtools.Catalog(runtime.GOARCH)
+	cpu, err := arch.Parse(runtime.GOARCH)
 	if err != nil {
-		return fmt.Errorf("load catalog: %w", err)
+		return fmt.Errorf("detect architecture: %w", err)
 	}
 
-	tools := make(map[string]devtools.Tool, len(catalog))
-	for _, t := range catalog {
-		tools[t.Name] = t
+	packages := make(map[install.ID]install.Package)
+
+	for _, pkg := range tool.Catalog(cpu) {
+		packages[pkg.ID()] = pkg
+	}
+
+	for _, pkg := range config.Catalog() {
+		packages[pkg.ID()] = pkg
 	}
 
 	in := bufio.NewReader(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 
 	var (
-		t      devtools.Tool
+		pkg    install.Package
 		target *install.Target
 	)
 
@@ -64,20 +72,20 @@ func serve(ctx context.Context) error {
 
 		var reply remote.Reply
 
-		if req.Release == nil {
-			t = tools[req.Tool]
-			if t.Name == "" {
-				return fmt.Errorf("%w: unknown tool %q", os.ErrInvalid, req.Tool)
+		if req.Receipt == nil {
+			pkg = packages[req.ID]
+			if pkg == nil || req.Size != 0 {
+				return fmt.Errorf("%w: unexpected inspection for %s %q", os.ErrInvalid, req.Kind, req.Name)
 			}
 
-			target, reply.Status, err = install.Inspect(ctx, home, t)
+			target, reply.Status, err = install.Inspect(ctx, home, pkg)
 		} else {
-			if target == nil || req.Tool != t.Name || req.Size <= 0 {
+			if target == nil || req.ID != pkg.ID() || req.Size <= 0 {
 				return fmt.Errorf("%w: unexpected artifact", os.ErrInvalid)
 			}
 
 			src := &io.LimitedReader{R: in, N: req.Size}
-			err = receive(ctx, target, t, *req.Release, src)
+			err = receive(ctx, target, pkg, *req.Receipt, src)
 			target = nil
 
 			// A disk error can leave part of the upload in front of the next request.
@@ -96,9 +104,9 @@ func serve(ctx context.Context) error {
 	}
 }
 
-func receive(ctx context.Context, target *install.Target, tool devtools.Tool, r devtools.Release, src io.Reader) error {
-	if err := tool.Validate(r); err != nil {
-		return fmt.Errorf("validate release: %w", err)
+func receive(ctx context.Context, target *install.Target, pkg install.Package, r devtools.Receipt, src io.Reader) error {
+	if _, err := pkg.Version(r); err != nil {
+		return fmt.Errorf("validate receipt: %w", err)
 	}
 
 	const path = "artifact" // The bootstrap created a private working directory.
@@ -108,7 +116,7 @@ func receive(ctx context.Context, target *install.Target, tool devtools.Tool, r 
 	defer func() { _ = os.Remove(path) }()
 
 	if err := target.Install(ctx, r, path); err != nil {
-		return fmt.Errorf("activate %s: %w", tool.Name, err)
+		return fmt.Errorf("activate %s: %w", pkg.ID().Name, err)
 	}
 
 	return nil

@@ -1,3 +1,4 @@
+// Package devtools provides artifact receipts and checksum verification shared by tools and configurations.
 package devtools
 
 import (
@@ -11,69 +12,57 @@ import (
 	"regexp"
 )
 
-// Release is the receipt stored with both a download and an installation.
-type Release struct {
-	Tag    string `json:"tag"`
+// Receipt identifies an artifact by digest. Downloads also carry an upstream tag.
+type Receipt struct {
+	Tag    string `json:"tag,omitempty"`
 	Digest string `json:"digest"`
 }
 
 var (
-	validVersion = regexp.MustCompile(`^[0-9][a-zA-Z0-9._+-]*$`)
-	validDigest  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	validDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	errChecksum = errors.New("SHA-256 mismatch")
 )
 
-// ErrRelease indicates invalid upstream or cached release data.
-var ErrRelease = errors.New("invalid release")
-
-// ValidDigest reports whether a checksum is a SHA-256 release digest.
+// ValidDigest reports whether a checksum is a SHA-256 digest.
 func ValidDigest(value string) bool {
 	return validDigest.MatchString(value)
 }
 
-// Validate checks the release before its tag and digest are used in paths.
-func (t Tool) Validate(r Release) error {
-	if !validVersion.MatchString(t.Version(r.Tag)) || !ValidDigest(r.Digest) {
-		return fmt.Errorf("%w: expected a tag and SHA-256 digest", ErrRelease)
-	}
-
-	return nil
-}
-
-// ReadRelease loads and validates a receipt.
-func (t Tool) ReadRelease(path string) (Release, error) {
-	var r Release
+// ReadReceipt reads the metadata for subsequent validation by its owner.
+func ReadReceipt(path string) (Receipt, error) {
+	var r Receipt
 
 	data, err := os.ReadFile(path) // #nosec G304 -- Installer receipt in the user's release or cache directory.
 	if err != nil {
-		return r, fmt.Errorf("read release: %w", err)
+		return r, fmt.Errorf("read receipt: %w", err)
 	}
 
 	if err := json.Unmarshal(data, &r); err != nil {
-		return r, fmt.Errorf("decode release: %w", err)
+		return r, fmt.Errorf("decode receipt: %w", err)
 	}
 
-	return r, t.Validate(r)
+	return r, nil
 }
 
-// WriteReceipt publishes the release metadata atomically.
-func (r Release) WriteReceipt(path string) error {
+// WriteReceipt publishes the artifact metadata atomically.
+func (r Receipt) WriteReceipt(path string) error {
 	return writeFile(path, func(w io.Writer) error { return json.NewEncoder(w).Encode(r) })
 }
 
-// SaveArtifact writes a download only if it matches the release digest.
-func (r Release) SaveArtifact(path string, src io.Reader) error {
+// SaveArtifact writes an artifact only if it matches the receipt.
+func (r Receipt) SaveArtifact(path string, src io.Reader) error {
 	return writeFile(path, func(w io.Writer) error { return r.Verify(src, w) })
 }
 
-// Verify checks the release digest while copying src to dst.
-func (r Release) Verify(src io.Reader, dst io.Writer) error {
+// Verify checks the receipt digest while copying src to dst.
+func (r Receipt) Verify(src io.Reader, dst io.Writer) error {
 	hash := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(dst, hash), src); err != nil {
 		return fmt.Errorf("read artifact: %w", err)
 	}
 
 	if fmt.Sprintf("sha256:%x", hash.Sum(nil)) != r.Digest {
-		return fmt.Errorf("%w: SHA-256 mismatch", ErrRelease)
+		return errChecksum
 	}
 
 	return nil

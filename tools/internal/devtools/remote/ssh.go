@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ddeville/scripts/tools/internal/devtools"
 	"github.com/ddeville/scripts/tools/internal/devtools/arch"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
@@ -34,7 +33,7 @@ cd "$dir"
 `
 
 // Run builds a small helper for the target CPU on the machine with the checkout.
-func Run(ctx context.Context, home, host string, use func(*Client, []devtools.Tool) error) error {
+func Run(ctx context.Context, home, host string, use func(*Client, arch.Names) error) error {
 	master, err := sshmux.ForSession(host, "devbox-"+rand.Text())
 	if err != nil {
 		return fmt.Errorf("prepare SSH: %w", err)
@@ -71,16 +70,11 @@ func Run(ctx context.Context, home, host string, use func(*Client, []devtools.To
 			return fmt.Errorf("remote platform: %w", err)
 		}
 
-		tools, err := devtools.Catalog(a.Go)
-		if err != nil {
-			return fmt.Errorf("load remote catalog: %w", err)
-		}
-
 		if err := sendHelper(ctx, home, a.Go, conn); err != nil {
 			return err
 		}
 
-		return use(&Client{in: in, out: conn}, tools)
+		return use(&Client{in: in, out: conn}, a)
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", host, err)

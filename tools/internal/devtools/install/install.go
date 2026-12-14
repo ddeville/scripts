@@ -1,25 +1,44 @@
-// Package install checks and activates verified Linux tools in a user home.
+// Package install checks and activates tools and configuration bundles in a user home.
 package install
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/ddeville/scripts/tools/internal/devtools"
 )
 
-// Target holds the installed path observed before downloading a replacement.
+// ID distinguishes a tool from the configuration with the same name.
+type ID struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// Package describes how to validate and install one catalog entry.
+type Package interface {
+	ID() ID
+	Version(r devtools.Receipt) (string, error)
+	Layout() Layout
+	Unpack(ctx context.Context, r devtools.Receipt, root *os.Root, src *os.File) error
+	Verify(ctx context.Context, dir, version string) error
+}
+
+// Layout describes where a package is stored and how it is exposed to the user.
+type Layout struct {
+	Link   string // User-facing symlink relative to the home directory.
+	Parent string // Version directory relative to ~/.local/share/devbox.
+	Entry  string // Target of the symlink relative to the staged version.
+}
+
+// Target keeps the link observed before preparing a replacement.
 type Target struct {
-	tool                  devtools.Tool
-	link, parent, current string
+	pkg                          Package
+	link, parent, entry, current string
 }
 
 var (
@@ -27,17 +46,24 @@ var (
 	errUnmanaged = errors.New("not managed by devbox-bootstrap")
 )
 
-// Open checks ownership of the command before any downloads are attempted.
-func Open(home string, t devtools.Tool) (*Target, error) {
-	link := filepath.Join(home, ".local", "bin", t.Name)
-	parent := filepath.Join(home, ".local", "share", "devbox", "tools", t.Name)
+// Open checks ownership of the link before preparing a replacement.
+func Open(home string, pkg Package) (*Target, error) {
+	layout := pkg.Layout()
+	target := &Target{
+		pkg:    pkg,
+		link:   filepath.Join(home, layout.Link),
+		parent: filepath.Join(home, ".local", "share", "devbox", layout.Parent),
+		entry:  layout.Entry,
+	}
 
-	current, err := managedDir(link, parent)
+	current, err := target.managedDir()
 	if err != nil {
 		return nil, err
 	}
 
-	return &Target{tool: t, link: link, parent: parent, current: current}, nil
+	target.current = current
+
+	return target, nil
 }
 
 // Managed also includes broken links that an update can repair.
@@ -47,20 +73,20 @@ func (i *Target) Managed() bool {
 
 // Status distinguishes repairable problems from commands we don't own.
 type Status struct {
-	Release devtools.Release `json:"release"`
+	Receipt devtools.Receipt `json:"receipt"`
 	Problem string           `json:"problem,omitempty"`
 }
 
 // Inspect keeps the original link for the ownership check during activation.
-func Inspect(ctx context.Context, home string, t devtools.Tool) (*Target, Status, error) {
-	target, err := Open(home, t)
+func Inspect(ctx context.Context, home string, pkg Package) (*Target, Status, error) {
+	target, err := Open(home, pkg)
 	if err != nil {
 		return nil, Status{}, err
 	}
 
 	r, err := target.check(ctx)
 
-	status := Status{Release: r}
+	status := Status{Receipt: r}
 	if err != nil {
 		status.Problem = err.Error()
 	}
@@ -68,26 +94,39 @@ func Inspect(ctx context.Context, home string, t devtools.Tool) (*Target, Status
 	return target, status, nil
 }
 
-func (i *Target) check(ctx context.Context) (devtools.Release, error) {
+func (i *Target) check(ctx context.Context) (devtools.Receipt, error) {
 	if !i.Managed() {
-		return devtools.Release{}, errMissing
+		return devtools.Receipt{}, errMissing
 	}
 
-	r, err := i.tool.ReadRelease(filepath.Join(i.current, "release.json"))
+	r, err := devtools.ReadReceipt(filepath.Join(i.current, "release.json"))
 	if err != nil {
-		return devtools.Release{}, fmt.Errorf("check installation: %w", err)
+		return devtools.Receipt{}, fmt.Errorf("check installation: %w", err)
 	}
 
-	return r, verify(ctx, i.tool, i.current, i.tool.Version(r.Tag))
+	version, err := i.pkg.Version(r)
+	if err != nil {
+		return devtools.Receipt{}, fmt.Errorf("check installed receipt: %w", err)
+	}
+
+	if err := i.pkg.Verify(ctx, i.current, version); err != nil {
+		return r, fmt.Errorf("verify installation: %w", err)
+	}
+
+	return r, nil
 }
 
-// Install activates a verified artifact only after the staged command passes its checks.
-func (i *Target) Install(ctx context.Context, r devtools.Release, artifact string) error {
-	if err := os.MkdirAll(i.parent, 0o700); err != nil {
-		return fmt.Errorf("create tools directory: %w", err)
+// Install activates a verified artifact only after staging and checking its contents.
+func (i *Target) Install(ctx context.Context, r devtools.Receipt, artifact string) error {
+	version, err := i.pkg.Version(r)
+	if err != nil {
+		return fmt.Errorf("check incoming receipt: %w", err)
 	}
 
-	version := i.tool.Version(r.Tag)
+	if err := os.MkdirAll(i.parent, 0o700); err != nil {
+		return fmt.Errorf("create installation directory: %w", err)
+	}
+
 	older, _ := os.ReadDir(i.parent)
 
 	dir, err := os.MkdirTemp(i.parent, version+"-")
@@ -101,23 +140,23 @@ func (i *Target) Install(ctx context.Context, r devtools.Release, artifact strin
 		}
 	}()
 
-	if err := unpack(ctx, i.tool, r, artifact, dir); err != nil {
+	if err := unpack(ctx, i.pkg, r, artifact, dir); err != nil {
 		return err
 	}
 
-	if err := verify(ctx, i.tool, dir, version); err != nil {
-		return err
+	if err := i.pkg.Verify(ctx, dir, version); err != nil {
+		return fmt.Errorf("verify staged package: %w", err)
 	}
 
 	if err := r.WriteReceipt(filepath.Join(dir, "release.json")); err != nil {
 		return fmt.Errorf("save installed release: %w", err)
 	}
 
-	if err := activate(i.link, dir, i.current); err != nil {
+	if err := i.activate(dir); err != nil {
 		return err
 	}
 
-	prune(i.tool, i.parent, older, i.current)
+	i.prune(older)
 	i.current = dir
 
 	return nil
@@ -125,99 +164,67 @@ func (i *Target) Install(ctx context.Context, r devtools.Release, artifact strin
 
 // Keep the previous runtime for open sessions. Only prune installations
 // with a matching receipt that existed before we staged this update.
-func prune(t devtools.Tool, parent string, older []os.DirEntry, current string) {
+func (i *Target) prune(older []os.DirEntry) {
 	for _, entry := range older {
-		dir := filepath.Join(parent, entry.Name())
-		if !entry.IsDir() || dir == current {
+		dir := filepath.Join(i.parent, entry.Name())
+		if !entry.IsDir() || dir == i.current {
 			continue
 		}
 
-		r, err := t.ReadRelease(filepath.Join(dir, "release.json"))
-		if err == nil && strings.HasPrefix(entry.Name(), t.Version(r.Tag)+"-") {
+		r, err := devtools.ReadReceipt(filepath.Join(dir, "release.json"))
+		if err != nil {
+			continue
+		}
+
+		version, err := i.pkg.Version(r)
+		if err == nil && strings.HasPrefix(entry.Name(), version+"-") {
 			_ = os.RemoveAll(dir)
 		}
 	}
 }
 
-// Only links to this tool's own version directories belong to the installer.
-func managedDir(link, parent string) (string, error) {
-	target, err := os.Readlink(link)
+// Only links to this package's own version directories belong to the installer.
+func (i *Target) managedDir() (string, error) {
+	target, err := os.Readlink(i.link)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 
-	dir := filepath.Dir(filepath.Dir(target))
-	if err != nil || filepath.Dir(dir) != parent || filepath.Join(dir, "bin", filepath.Base(link)) != target {
-		return "", fmt.Errorf("%s: %w", link, errUnmanaged)
+	dir, ok := strings.CutSuffix(target, string(filepath.Separator)+i.entry)
+	if err != nil || !ok || filepath.Dir(dir) != i.parent || filepath.Join(dir, i.entry) != target {
+		return "", fmt.Errorf("%s: %w", i.link, errUnmanaged)
 	}
 
 	return dir, nil
 }
 
-func activate(link, dir, current string) error {
-	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
-		return fmt.Errorf("create bin directory: %w", err)
+func (i *Target) activate(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(i.link), 0o700); err != nil {
+		return fmt.Errorf("create link directory: %w", err)
 	}
 
-	target := filepath.Join(dir, "bin", filepath.Base(link))
-	if current == "" {
-		if err := os.Symlink(target, link); err != nil {
-			return fmt.Errorf("link executable: %w", err)
+	target := filepath.Join(dir, i.entry)
+	if i.current == "" {
+		if err := os.Symlink(target, i.link); err != nil {
+			return fmt.Errorf("link installation: %w", err)
 		}
 
 		return nil
 	}
 
-	tmp := link + "." + rand.Text()
+	tmp := i.link + "." + rand.Text()
 	if err := os.Symlink(target, tmp); err != nil {
 		return fmt.Errorf("stage symlink: %w", err)
 	}
 	defer func() { _ = os.Remove(tmp) }()
 
-	if dest, err := managedDir(link, filepath.Dir(dir)); err != nil || dest != current {
-		return fmt.Errorf("%w: %s changed during installation", os.ErrExist, link)
+	if dest, err := i.managedDir(); err != nil || dest != i.current {
+		return fmt.Errorf("%w: %s changed during installation", os.ErrExist, i.link)
 	}
 
-	if err := os.Rename(tmp, link); err != nil {
+	if err := os.Rename(tmp, i.link); err != nil {
 		return fmt.Errorf("switch version: %w", err)
 	}
 
 	return nil
-}
-
-func verify(ctx context.Context, t devtools.Tool, dir, version string) error {
-	for _, name := range t.Required {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			return fmt.Errorf("check %s package: %w", t.Name, err)
-		}
-	}
-
-	// Some version commands initialize logs or sockets in the user's profile.
-	home, err := os.MkdirTemp("", "devbox-check-*")
-	if err != nil {
-		return fmt.Errorf("create check directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(home) }()
-
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	executable := filepath.Join(dir, "bin", t.Name)
-	arg := cmp.Or(t.VersionArg, "--version")
-	cmd := exec.CommandContext(ctx, executable, arg) // #nosec G204 -- Fixed catalog command in the tool's private installation.
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + home, "TMPDIR=" + home, "PATH=/usr/bin:/bin"}
-
-	out, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("run %s %s: %w", t.Name, arg, err)
-	}
-
-	for field := range strings.FieldsSeq(string(out)) {
-		if t.Version(field) == version {
-			return nil
-		}
-	}
-
-	return fmt.Errorf("%w: %s did not report version %s", devtools.ErrRelease, t.Name, version)
 }
