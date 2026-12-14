@@ -9,3 +9,5 @@ tools:
   - nvim
   - rg
   - zmx
+configs:
+  - nvim
