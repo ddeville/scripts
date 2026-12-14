@@ -41,7 +41,7 @@ func TestOfflineInstallSurvivesFailedUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	target := local{
+	target := installer{
 		home:      t.TempDir(),
 		downloads: &download.Downloader{Cache: t.TempDir()},
 	}

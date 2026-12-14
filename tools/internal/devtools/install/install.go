@@ -40,9 +40,36 @@ func Open(home string, t devtools.Tool) (*Target, error) {
 	return &Target{tool: t, link: link, parent: parent, current: current}, nil
 }
 
-// Check verifies the installed executable and its required files.
-func (i *Target) Check(ctx context.Context) (devtools.Release, error) {
-	if i.current == "" {
+// Managed also includes broken links that an update can repair.
+func (i *Target) Managed() bool {
+	return i.current != ""
+}
+
+// Status distinguishes repairable problems from commands we don't own.
+type Status struct {
+	Release devtools.Release `json:"release"`
+	Problem string           `json:"problem,omitempty"`
+}
+
+// Inspect keeps the original link for the ownership check during activation.
+func Inspect(ctx context.Context, home string, t devtools.Tool) (*Target, Status, error) {
+	target, err := Open(home, t)
+	if err != nil {
+		return nil, Status{}, err
+	}
+
+	r, err := target.check(ctx)
+
+	status := Status{Release: r}
+	if err != nil {
+		status.Problem = err.Error()
+	}
+
+	return target, status, nil
+}
+
+func (i *Target) check(ctx context.Context) (devtools.Release, error) {
+	if !i.Managed() {
 		return devtools.Release{}, errMissing
 	}
 
@@ -54,17 +81,10 @@ func (i *Target) Check(ctx context.Context) (devtools.Release, error) {
 	return r, verify(ctx, i.tool, i.current, i.tool.Version(r.Tag))
 }
 
-// Staged is a verified installation awaiting activation.
-type Staged struct {
-	target *Target
-	dir    string
-	older  []os.DirEntry
-}
-
-// Stage unpacks and tests the release without modifying the current command.
-func (i *Target) Stage(ctx context.Context, r devtools.Release, artifact string) (*Staged, error) {
+// Install activates a verified artifact only after the staged command passes its checks.
+func (i *Target) Install(ctx context.Context, r devtools.Release, artifact string) error {
 	if err := os.MkdirAll(i.parent, 0o700); err != nil {
-		return nil, fmt.Errorf("create tools directory: %w", err)
+		return fmt.Errorf("create tools directory: %w", err)
 	}
 
 	version := i.tool.Version(r.Tag)
@@ -72,49 +92,33 @@ func (i *Target) Stage(ctx context.Context, r devtools.Release, artifact string)
 
 	dir, err := os.MkdirTemp(i.parent, version+"-")
 	if err != nil {
-		return nil, fmt.Errorf("stage installation: %w", err)
+		return fmt.Errorf("stage installation: %w", err)
 	}
 
-	staged := &Staged{target: i, dir: dir, older: older}
+	defer func() {
+		if i.current != dir {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+
 	if err := unpack(ctx, i.tool, r, artifact, dir); err != nil {
-		staged.Discard()
-		return nil, err
-	}
-
-	if err := verify(ctx, i.tool, dir, version); err != nil {
-		staged.Discard()
-		return nil, err
-	}
-
-	if err := r.WriteReceipt(filepath.Join(dir, "release.json")); err != nil {
-		staged.Discard()
-		return nil, fmt.Errorf("save installed release: %w", err)
-	}
-
-	return staged, nil
-}
-
-// Discard removes a staged installation unless it was activated.
-func (s *Staged) Discard() {
-	if s.dir != "" {
-		_ = os.RemoveAll(s.dir)
-		s.dir = ""
-	}
-}
-
-// Activate atomically switches the command to the staged installation.
-func (s *Staged) Activate() error {
-	if s.dir == "" {
-		return fmt.Errorf("%w: no staged installation", os.ErrInvalid)
-	}
-
-	i := s.target
-	if err := activate(i.link, s.dir, i.current); err != nil {
 		return err
 	}
 
-	prune(i.tool, i.parent, s.older, i.current)
-	i.current, s.dir = s.dir, ""
+	if err := verify(ctx, i.tool, dir, version); err != nil {
+		return err
+	}
+
+	if err := r.WriteReceipt(filepath.Join(dir, "release.json")); err != nil {
+		return fmt.Errorf("save installed release: %w", err)
+	}
+
+	if err := activate(i.link, dir, i.current); err != nil {
+		return err
+	}
+
+	prune(i.tool, i.parent, older, i.current)
+	i.current = dir
 
 	return nil
 }
