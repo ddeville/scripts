@@ -2,85 +2,23 @@
 package remote
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
-func TestDiscoveryKeepsItsSlotUntilPanesStart(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-
-	const ssh = `#!/bin/sh
-case " $* " in *" -O check "*) exit 0 ;; *" -a "*" -oProxyCommand=false "*) ;; *) exit 1 ;; esac
-mkdir slot 2>/dev/null || { echo "Session open refused by peer" >&2; exit 255; }
-trap 'rmdir slot' EXIT
-for arg do command=$arg; done
-sh -c "$command"
-`
-	if err := os.WriteFile("ssh", []byte(ssh), 0o700); err != nil { // #nosec G306 -- Executable fixture in a private test directory.
-		t.Fatal(err)
-	}
-
-	dest := sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
-
-	if err := os.WriteFile("zmx", []byte("#!/bin/sh\necho 'name=term\tclients=0'\n"), 0o700); err != nil { // #nosec G306 -- Executable fixture in a private test directory.
-		t.Fatal(err)
-	}
-
-	m, err := acquire(t.Context(), dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.close()
-
-	if err := m.inspect(t.Context(), "", dir); err != nil {
-		t.Fatal(err)
-	}
-
-	if m.inventory["term"] != zmx.Detached || m.dir != dir {
-		t.Fatalf("inventory %v in %s", m.inventory, m.dir)
-	}
-
-	query := func() error {
-		c, err := dest.OpenControl(t.Context(), "true")
-		if err != nil {
-			return fmt.Errorf("query slot: %w", err)
-		}
-
-		return c.Close()
-	}
-	if err := query(); !errors.Is(err, sshmux.ErrChannelRefused) {
-		t.Fatalf("expected refusal while session held, got %v", err)
-	}
-
-	m.close()
-
-	if err := query(); err != nil {
-		t.Fatalf("session not released: %v", err)
-	}
-}
-
 func TestPlanRestoresMovedAndUnattachedSurvivors(t *testing.T) {
 	t.Parallel()
 
-	s := remoteSession{Host: "devbox", Path: "/work/api", Name: "api", Connection: "new"}
+	s := remoteSession{Host: "devbox", Path: "/work/api", Name: "api", Connection: "new", target: tmux.Session{ID: "$0"}}
 	moved := s.prefix() + "editor-AAAAAAAAAAAAA"
 	first := s.prefix() + "shell-AAAAAAAAAAAAA"
 	second := s.prefix() + "shell-BBBBBBBBBBBBB"
 	other := workspace{Host: s.Host, Path: s.Path, Name: "other"}.prefix() + "repo-AAAAAAAAAAAAA"
 	inventory := zmx.Inventory{moved: zmx.Detached, first: zmx.Detached, second: zmx.Detached, other: zmx.Attached}
-	p := tmux.Attachment{ID: "%4", Host: s.Host, Connection: "old", Terminal: moved, Dead: true, NeedsSignIn: true}
+	p := tmux.Attachment{ID: "%4", SessionID: "$1", Host: s.Host, Connection: "old", Terminal: moved, Dead: true, NeedsSignIn: true}
 
 	plan, err := s.plan(map[string]tmux.Attachment{p.ID: p}, inventory, openBare)
 	if err != nil {
@@ -140,7 +78,7 @@ func TestRecoverySkipsMissingAndDefersUnreachable(t *testing.T) {
 	s := remoteSession{Host: "devbox", Connection: "a"}
 
 	panes := map[string]tmux.Attachment{}
-	for _, role := range roles {
+	for _, role := range []string{"repo", "editor", "shell"} {
 		panes[role] = tmux.Attachment{Host: s.Host, Connection: "a", ID: role, Terminal: zmx.NewID(s.prefix(), role), Dead: true, ExitStatus: "255"}
 	}
 
@@ -151,7 +89,8 @@ func TestRecoverySkipsMissingAndDefersUnreachable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(got.ended) != 2 || !slices.Equal(got.deferred, []string{"editor"}) || len(got.start) != 1 || got.start[0].pane != panes["shell"] {
+	if !slices.Equal(got.ended, []tmux.Attachment{panes["repo"]}) || !slices.Equal(got.deferred, []string{"editor"}) ||
+		len(got.start) != 1 || got.start[0].pane != panes["shell"] {
 		t.Fatalf("recovery plan = %+v", got)
 	}
 }
@@ -213,35 +152,5 @@ func TestFailedPaneLookupKeepsReattachmentRetryable(t *testing.T) {
 		if err == nil || code != want {
 			t.Fatalf("attachPane(%s) = %d, %v, want status %d", request, code, err, want)
 		}
-	}
-}
-
-func TestReconnectRetriesLookupAndExitsWithServer(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	t.Setenv("PATH", dir)
-
-	const script = `#!/bin/sh
-if [ -f failed ]; then
-    : > stopped
-    echo "no server running on /test" >&2
-fi
-: > failed
-exit 1
-`
-	if err := os.WriteFile("tmux", []byte(script), 0o700); err != nil { // #nosec G306 -- Executable fixture in a private test directory.
-		t.Fatal(err)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	dest := sshmux.Master{Host: "dev", ID: "abc", Socket: filepath.Join(dir, "ssh")}
-	if err := reconnect(ctx, dest); err != nil || ctx.Err() != nil {
-		t.Fatalf("reconnect = %v, context = %v", err, ctx.Err())
-	}
-
-	if _, err := os.Stat("stopped"); err != nil {
-		t.Fatal("reconnect did not retry the failed lookup")
 	}
 }

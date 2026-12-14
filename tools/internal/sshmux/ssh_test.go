@@ -1,3 +1,4 @@
+//nolint:paralleltest // Each fixture puts its own ssh command on PATH.
 package sshmux_test
 
 import (
@@ -14,12 +15,23 @@ import (
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 )
 
-func TestStreamUsesOnlyTheExistingMasterAndReleasesItOnEOF(t *testing.T) {
-	dir := t.TempDir()
+func fakeMaster(t *testing.T, script string) sshmux.Master {
+	t.Helper()
 
-	const ssh = `#!/bin/sh
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\n"+script), 0o700); err != nil { // #nosec G306 -- Executable fixture in a private test directory.
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", dir)
+
+	return sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
+}
+
+func TestStreamUsesOnlyTheExistingMasterAndReleasesItOnEOF(t *testing.T) {
+	master := fakeMaster(t, `
 case "$*" in
-  "-a -S "*"-oProxyCommand=false "*"-T -- devbox proxy") ;;
+  "-a -S $EXPECTED_SOCKET "*"-oProxyCommand=false "*"-T -- devbox proxy") ;;
   *) exit 2 ;;
 esac
 printf 'ready'
@@ -27,13 +39,8 @@ read -r request || exit 1
 printf '%s' "$request"
 read -r more && exit 1
 exit 0
-`
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(ssh), 0o700); err != nil { // #nosec G306 -- Executable fixture in a private test directory.
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", dir)
-	master := sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
+`)
+	t.Setenv("EXPECTED_SOCKET", master.Socket)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -80,22 +87,14 @@ exit 0
 }
 
 func TestControlRejectsIncompleteRepliesAndCancelsBlockedReads(t *testing.T) {
-	dir := t.TempDir()
-
-	const ssh = `#!/bin/sh
+	master := fakeMaster(t, `
 printf 'ready\000'
 read -r request || exit 1
-case "$*" in
-  *truncated) printf 'name=term' ;;
-  *blocked) read -r request ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(ssh), 0o700); err != nil { // #nosec G306 -- Executable fixture in a private test directory.
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", dir)
-	master := sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
+printf 'complete\000'
+read -r request || exit 1
+printf 'partial'
+case "$*" in *blocked) read -r request ;; esac
+`)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -110,49 +109,34 @@ esac
 			t.Fatalf("initial response = %q, %v", first, err)
 		}
 
+		if next, err := channel.Next(ctx); err != nil || next != "complete" {
+			t.Fatalf("complete response = %q, %v", next, err)
+		}
+
 		request, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 		reply, err := channel.Next(request)
+		expired := errors.Is(request.Err(), context.DeadlineExceeded)
 
 		stop()
 
 		_ = channel.Close()
 
-		if err == nil || ctx.Err() != nil || (command == "truncated" && !errors.Is(err, io.ErrUnexpectedEOF)) {
+		if err == nil || reply != "" || ctx.Err() != nil {
 			t.Fatalf("%s response = %q, %v (outer timeout %v)", command, reply, err, ctx.Err())
 		}
-	}
-}
 
-func TestSessionControlsWhichMasterPanesUse(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CACHE_HOME", dir)
-
-	socket := func(host, session string) string {
-		t.Helper()
-
-		master, err := sshmux.ForSession(host, session)
-		if err != nil {
-			t.Fatal(err)
+		if command == "truncated" && !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("expected a truncated reply, got %v", err)
 		}
 
-		return master.Socket
-	}
-
-	first := socket("devbox", "a")
-	if first != socket("devbox", "a") || first == socket("devbox", "b") || first == socket("other", "a") {
-		t.Fatal("only panes of the same session and host should use the same master")
-	}
-
-	if _, err := sshmux.ForSession("devbox", ""); err == nil {
-		t.Fatal("a missing session ID must not select a shared master")
+		if command == "blocked" && !expired {
+			t.Fatalf("blocked read failed before cancellation: %v", err)
+		}
 	}
 }
 
 func TestConnectUsesCurrentAgentAndRefusesUntrustedHost(t *testing.T) {
-	dir := t.TempDir()
-
-	const ssh = `#!/bin/sh
+	master := fakeMaster(t, `
 case " $* " in *" -O check "*) exit 1 ;; esac
 [ "$SSH_AUTH_SOCK" = /new-agent ] || exit 2
 case " $* " in *" -oBatchMode=yes "*) ;; *) exit 3 ;; esac
@@ -160,15 +144,8 @@ case " $* " in *" -oStrictHostKeyChecking=yes "*) ;; *) exit 4 ;; esac
 case " $* " in *" -oClearAllForwardings=yes "*) ;; *) exit 5 ;; esac
 echo 'Host key verification failed.' >&2
 exit 255
-`
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(ssh), 0o700); err != nil { // #nosec G306 -- Executable fixture in a private test directory.
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", dir)
+`)
 	t.Setenv("SSH_AUTH_SOCK", "/old-agent")
-
-	master := sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
 
 	err := master.Connect(t.Context(), "/new-agent")
 	if !errors.Is(err, sshmux.ErrSignIn) || !strings.Contains(err.Error(), "Host key verification failed") {

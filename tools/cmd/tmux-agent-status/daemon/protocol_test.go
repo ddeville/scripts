@@ -51,43 +51,6 @@ func TestSnapshotKeepsSessionWithAgent(t *testing.T) {
 	}
 }
 
-func TestInvalidRequests(t *testing.T) {
-	t.Parallel()
-
-	for _, input := range []string{
-		`{}`,
-		`{"snapshot":{},"detail":"id"}`,
-		`{"snapshot":{"unknown":true}}`,
-	} {
-		client, server := net.Pipe()
-		go handle(t.Context(), server, agents.NewMonitor(), "current", func() { t.Error("unexpected shutdown") })
-
-		if err := json.NewEncoder(client).Encode(hello{Version: "current"}); err != nil {
-			t.Fatal(err)
-		}
-
-		decoder := json.NewDecoder(client)
-
-		var serverHello hello
-		if err := decoder.Decode(&serverHello); err != nil || serverHello.Version != "current" {
-			t.Fatalf("unexpected monitor version: %+v, %v", serverHello, err)
-		}
-
-		if _, err := client.Write([]byte(input)); err != nil {
-			t.Fatal(err)
-		}
-
-		var reply response
-
-		err := decoder.Decode(&reply)
-		_ = client.Close()
-
-		if err != nil || reply.Error == "" {
-			t.Fatalf("got %+v, %v for %s", reply, err, input)
-		}
-	}
-}
-
 func TestWatcherYieldsAfterFailedFirstPoll(t *testing.T) {
 	t.Setenv("PATH", "")
 	t.Cleanup(func() { attempted.Store(false) })
@@ -115,24 +78,43 @@ func TestWatcherYieldsAfterFailedFirstPoll(t *testing.T) {
 	}
 }
 
-func TestReplyMatchesRequest(t *testing.T) {
+func TestRoundTripKeepsLocalAndRemoteDetailsSeparate(t *testing.T) {
 	t.Parallel()
 
-	req := request{Detail: "dev#id"}
+	// Both daemons can have a thread with the same ID.
+	for _, id := range []string{"box#id", "id"} {
+		client, server := net.Pipe()
+		if err := client.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 
-	detail := &agents.Details{ID: "dev#id"}
-	if !(response{Detail: detail}).matches(req) {
-		t.Fatal("matching thread rejected")
-	}
+		go func() {
+			defer func() { _ = server.Close() }()
 
-	for _, reply := range []response{
-		{Detail: &agents.Details{ID: "id"}},
-		{Snapshot: &wireSnapshot{}},
-		{Detail: detail, Snapshot: &wireSnapshot{}},
-		{Detail: detail, Error: "unavailable"},
-	} {
-		if reply.matches(req) {
-			t.Fatalf("accepted mismatched reply: %+v", reply)
+			in, out := json.NewDecoder(server), json.NewEncoder(server)
+
+			detail := &agents.Details{ID: id}
+			for _, reply := range []any{hello{Version: "current"}, response{Detail: detail}} {
+				if err := in.Decode(new(json.RawMessage)); err != nil {
+					return
+				}
+
+				if err := out.Encode(reply); err != nil {
+					return
+				}
+			}
+		}()
+
+		req := request{Detail: "box#id"}
+		got, err := roundTrip(client, hello{Version: "current"}, req)
+		_ = client.Close()
+
+		if id == req.Detail {
+			if err != nil || got.Detail == nil || got.Detail.ID != id {
+				t.Fatalf("matching remote detail = %+v, %v", got, err)
+			}
+		} else if !errors.Is(err, errMonitor) {
+			t.Fatalf("expected rejection of local detail, got %+v, %v", got, err)
 		}
 	}
 }

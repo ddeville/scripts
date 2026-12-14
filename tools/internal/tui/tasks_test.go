@@ -1,7 +1,6 @@
 package tui_test
 
 import (
-	"context"
 	"testing"
 	"testing/synctest"
 
@@ -16,56 +15,39 @@ func TestTasksWaitsForCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var tasks tui.Tasks
 
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
+		cleanup := make(chan struct{})
 
-		started, cleanup := make(chan struct{}), make(chan struct{})
-
-		command := tasks.Track(func() tea.Msg {
-			close(started)
-			<-ctx.Done()
+		go tasks.Track(func() tea.Msg {
 			<-cleanup
-
 			return nil
-		})
-		go command()
+		})()
 
-		<-started
-		cancel()
+		synctest.Wait()
 
-		queuedRan := false
 		queued := tasks.Track(func() tea.Msg {
-			queuedRan = true
+			t.Error("queued command started during shutdown")
 			return nil
 		})
 
-		stopped := make(chan struct{})
+		var stopped bool
 
 		go func() {
 			tasks.Wait()
-			close(stopped)
+
+			stopped = true
 		}()
 
 		synctest.Wait()
 
-		select {
-		case <-stopped:
+		if stopped {
 			t.Error("shutdown returned before cleanup finished")
-		default:
 		}
 
 		queued()
-
-		if queuedRan {
-			t.Error("queued command started during shutdown")
-		}
-
 		close(cleanup)
 		synctest.Wait()
 
-		select {
-		case <-stopped:
-		default:
+		if !stopped {
 			t.Fatal("shutdown did not finish after cleanup")
 		}
 	})

@@ -211,8 +211,12 @@ local_open >"$root/result"
 grep -q '^Reusing tmux session: r/other-2$' "$root/result"
 [[ -z $(tmux display-message -p -t r/other-2 '#{TM_REMOTE_WORKSPACE}') ]]
 
-# A shell and the management channel fit in two SSH slots. A normal reopen
-# reuses the same terminal without adding the project windows.
+# The new workspace must keep its management channel open during pane startup.
+configure host 1 empty
+if open --bare -n scratch project 2>"$root/err"; then exit 1; fi
+grep -q 'MaxSessions' "$root/err"
+
+# With two slots a shell fits, and reopening reuses that terminal.
 configure host 2 empty
 open --bare -n scratch project
 scratch() { tmux list-panes -s -t r/scratch -F '#{@tm_terminal}'; }
