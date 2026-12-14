@@ -1,7 +1,8 @@
 return {
-  'mhinz/vim-startify',
+  { 'mhinz/vim-startify', offline = true },
   {
     'ellisonleao/gruvbox.nvim',
+    offline = true,
     config = function()
       require('gruvbox').setup({
         terminal_colors = true,
@@ -23,6 +24,7 @@ return {
   },
   {
     'nvim-lualine/lualine.nvim',
+    offline = true,
     config = function()
       -- don't show `-- INSERT --` since we have a fancy status line
       vim.opt.showmode = false

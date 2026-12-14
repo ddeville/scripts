@@ -1,5 +1,12 @@
-local lazypath = vim.fn.stdpath('data') .. '/lazy/lazy.nvim'
-if not vim.uv.fs_stat(lazypath) then
+local root = vim.fn.stdpath('data') .. '/lazy/'
+local lazypath = root .. 'lazy.nvim'
+
+if not vim.uv.fs_stat(lazypath .. '/lua/lazy/init.lua') then
+  -- Don't attempt to clone lazy when running in offline mode.
+  if vim.g.nvim_offline then
+    return
+  end
+
   vim.fn.system({
     'git',
     'clone',
@@ -12,7 +19,7 @@ end
 vim.opt.rtp:prepend(lazypath)
 
 local spec = {
-  { 'folke/lazy.nvim', tag = 'stable' },
+  { 'folke/lazy.nvim', tag = 'stable', offline = true },
   { import = 'config.plugins' },
 }
 local opts = {
@@ -28,4 +35,24 @@ local opts = {
     border = 'solid',
   },
 }
+
+if vim.g.nvim_offline then
+  local function installed(name)
+    return vim.fn.isdirectory(root .. name) == 1
+  end
+
+  opts.local_spec = false
+  opts.install = { missing = false }
+  opts.rocks = { enabled = false }
+  opts.defaults = {
+    cond = function(plugin)
+      -- Top-level plugins opt in. Lazy keeps dependencies of the selected plugins.
+      if not plugin.offline and not plugin._.dep then
+        return false
+      end
+      return installed(plugin.name) and vim.iter(plugin.dependencies or {}):all(installed)
+    end,
+  }
+end
+
 require('lazy').setup(spec, opts)

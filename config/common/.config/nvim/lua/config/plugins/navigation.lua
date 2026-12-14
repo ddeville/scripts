@@ -1,6 +1,15 @@
+local native_fzf
+if not vim.g.nvim_offline and vim.fn.executable('cmake') == 1 then
+  native_fzf = {
+    'nvim-telescope/telescope-fzf-native.nvim',
+    build = 'cmake -S. -Bbuild -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release && cmake --install build --prefix build',
+  }
+end
+
 return {
   {
     'mhinz/vim-grepper',
+    offline = true,
     keys = {
       { '<leader>f', '<cmd>Grepper -tool rg<CR>', mode = 'n', silent = true },
       { 'gs', '<plug>(GrepperOperator)', mode = 'n', remap = true },
@@ -18,6 +27,7 @@ return {
   },
   {
     'ibhagwan/fzf-lua',
+    offline = true,
     keys = {
       {
         '<leader>o',
@@ -86,6 +96,7 @@ return {
 
   {
     'nvim-telescope/telescope.nvim',
+    offline = true,
     version = '*',
     keys = {
       {
@@ -216,44 +227,42 @@ return {
         },
       })
 
-      telescope.load_extension('fzf')
+      if native_fzf then
+        telescope.load_extension('fzf')
+      end
       telescope.load_extension('vim_bookmarks')
     end,
     dependencies = {
       'nvim-lua/plenary.nvim',
+      'ddeville/telescope-vim-bookmarks.nvim',
       {
-        'nvim-telescope/telescope-fzf-native.nvim',
-        build = 'cmake -S. -Bbuild -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release && cmake --install build --prefix build',
-        cond = function()
-          return vim.fn.executable('cmake') == 1
+        'mattesgroeger/vim-bookmarks',
+        lazy = false,
+        config = function()
+          vim.g.bookmark_save_per_working_dir = true
+          vim.g.bookmark_auto_save = true
+          vim.g.bookmark_display_annotation = true
+          vim.g.bookmark_show_toggle_warning = false
+
+          vim.keymap.set('n', 'ma', function()
+            require('telescope').extensions.vim_bookmarks.all({
+              layout_strategy = 'vertical',
+            })
+          end)
+
+          vim.keymap.set('n', 'mb', function()
+            require('telescope').extensions.vim_bookmarks.current_file({
+              layout_strategy = 'vertical',
+            })
+          end)
         end,
       },
-      'ddeville/telescope-vim-bookmarks.nvim',
+      native_fzf,
     },
   },
   {
-    'mattesgroeger/vim-bookmarks',
-    config = function()
-      vim.g.bookmark_save_per_working_dir = true
-      vim.g.bookmark_auto_save = true
-      vim.g.bookmark_display_annotation = true
-      vim.g.bookmark_show_toggle_warning = false
-
-      vim.keymap.set('n', 'ma', function()
-        require('telescope').extensions.vim_bookmarks.all({
-          layout_strategy = 'vertical',
-        })
-      end)
-
-      vim.keymap.set('n', 'mb', function()
-        require('telescope').extensions.vim_bookmarks.current_file({
-          layout_strategy = 'vertical',
-        })
-      end)
-    end,
-  },
-  {
     'stevearc/oil.nvim',
+    offline = true,
     keys = {
       { '-', '<cmd>Oil<CR>', desc = 'Open parent directory', mode = 'n' },
     },

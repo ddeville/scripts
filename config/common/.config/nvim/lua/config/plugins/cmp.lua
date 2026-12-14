@@ -1,20 +1,32 @@
+local sources = {
+  { name = 'path' },
+  { name = 'buffer', keyword_length = 2 },
+}
+local dependencies = { 'hrsh7th/cmp-path', 'hrsh7th/cmp-buffer' }
+
+-- In offline mode we don't install plugins that need to download things at runtime.
+if not vim.g.nvim_offline then
+  sources = vim.list_extend({
+    { name = 'copilot' },
+    { name = 'nvim_lsp' },
+    { name = 'nvim_lua' },
+  }, sources)
+  vim.list_extend(dependencies, { 'hrsh7th/cmp-nvim-lsp', 'hrsh7th/cmp-nvim-lua' })
+end
+
 return {
   {
     'hrsh7th/nvim-cmp',
+    offline = true,
     event = 'InsertEnter',
+    dependencies = dependencies,
     config = function()
       vim.opt.completeopt = { 'menu', 'menuone', 'noselect' }
 
       local cmp = require('cmp')
 
       cmp.setup({
-        sources = {
-          { name = 'copilot' },
-          { name = 'nvim_lsp' },
-          { name = 'nvim_lua' },
-          { name = 'path' },
-          { name = 'buffer', keyword_length = 2 },
-        },
+        sources = sources,
         mapping = cmp.mapping.preset.insert({
           ['<C-e>'] = cmp.mapping.abort(),
           ['<C-y>'] = cmp.mapping.confirm({
@@ -44,11 +56,5 @@ return {
         },
       })
     end,
-    dependencies = {
-      'hrsh7th/cmp-nvim-lsp',
-      'hrsh7th/cmp-buffer',
-      'hrsh7th/cmp-path',
-      'hrsh7th/cmp-nvim-lua',
-    },
   },
 }
