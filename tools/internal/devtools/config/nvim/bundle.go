@@ -5,6 +5,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,9 @@ import (
 	"strings"
 )
 
+//go:embed plugins.lua
+var pluginsLua string
+
 type selection struct {
 	Root    string            `json:"root"`
 	Plugins map[string]string `json:"plugins"`
@@ -27,11 +31,9 @@ type selection struct {
 // Pack includes tracked configuration files and the locked plugin trees.
 // A fixed order and normalized tar headers keep the digest independent of mtimes.
 func Pack(ctx context.Context, home string, tw *tar.Writer) error {
-	scripts := filepath.Join(home, "scripts")
-	config := filepath.Join(scripts, "config/common/.config/nvim")
-	script := filepath.Join(scripts, "tools/internal/devtools/config/nvim/plugins.lua")
-
-	cmd := exec.CommandContext(ctx, "nvim", "-l", script, config) // #nosec G204 -- Local resolver in the scripts checkout.
+	config := filepath.Join(home, "scripts/config/common/.config/nvim")
+	cmd := exec.CommandContext(ctx, "nvim", "-l", "-", config) // #nosec G204 -- Embedded resolver with the local config path as an argument.
+	cmd.Stdin = strings.NewReader(pluginsLua)
 	cmd.Env = append(cmd.Environ(), "NVIM_APPNAME=nvim", "NVIM_LOG_FILE="+os.DevNull)
 
 	out, err := cmd.Output()
