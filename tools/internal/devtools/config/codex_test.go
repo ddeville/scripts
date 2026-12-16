@@ -141,7 +141,7 @@ func TestCodexInvalidSettings(t *testing.T) {
 	spec, files := codexFixture(t)
 	apply(t, home, spec, files)
 
-	const invalid = "private_key = 1\nprivate_key = 2"
+	const invalid = "local_setting = 1\nlocal_setting = 2"
 	if err := os.WriteFile(filepath.Join(home, ".codex/config.toml"), []byte(invalid), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestCodexInvalidSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := target.Install(t.Context(), r, path); err == nil || strings.Contains(err.Error(), "private_key") {
+	if err := target.Install(t.Context(), r, path); err == nil || strings.Contains(err.Error(), "local_setting") {
 		t.Fatalf("expected a parse error without config contents, got %v", err)
 	}
 
