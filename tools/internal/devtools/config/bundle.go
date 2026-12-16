@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/ddeville/scripts/tools/internal/devtools"
 	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
@@ -17,7 +18,12 @@ import (
 // Bundle hashes the compressed bytes that will be sent over SSH.
 func (c Spec) Bundle(ctx context.Context, home string, files bundle.Files, dst io.Writer) (devtools.Receipt, error) {
 	if c.Pack == nil {
-		files = files.Select(c.Links)
+		paths := slices.Concat(c.Links, c.OptionalLinks)
+		if c.Settings != nil {
+			paths = append(paths, c.Settings.Source)
+		}
+
+		files = files.Select(paths)
 	}
 
 	if len(files) == 0 {

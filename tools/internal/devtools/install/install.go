@@ -29,11 +29,13 @@ type Package interface {
 
 // Layout exposes either a single executable or a tree with stable public links.
 type Layout struct {
-	Parent string   // Version directory relative to ~/.local/share/devbox.
-	Entry  string   // Target of the symlink relative to the staged version.
-	Direct string   // Direct executable link relative to home.
-	Root   string   // Home-relative root for a tree.
-	Links  []string // Paths under Root exposed through the tree's current version.
+	Parent        string    // Version directory relative to ~/.local/share/devbox.
+	Entry         string    // Target of the symlink relative to the staged version.
+	Direct        string    // Direct executable link relative to home.
+	Root          string    // Home-relative root for a tree.
+	Links         []string  // Paths under Root exposed through the tree's current version.
+	OptionalLinks []string  // Expose only when supplied by this version.
+	Settings      *Settings // Shared values merged into a writable file under Root.
 }
 
 // Target keeps the links observed before preparing a replacement.
@@ -100,10 +102,19 @@ func (i *Target) check(ctx context.Context) (devtools.Receipt, error) {
 		return devtools.Receipt{}, errMissing
 	}
 
-	for _, l := range i.public {
+	links, update, err := i.plan(i.current)
+	if err != nil {
+		return devtools.Receipt{}, err
+	}
+
+	for _, l := range links {
 		if l.before != l.after {
 			return devtools.Receipt{}, fmt.Errorf("%w: missing or outdated link %s", errMissing, l.path)
 		}
+	}
+
+	if update.changed() {
+		return devtools.Receipt{}, fmt.Errorf("%w: missing or outdated settings in %s", errMissing, update.path)
 	}
 
 	r, err := devtools.ReadReceipt(filepath.Join(i.current, "release.json"))

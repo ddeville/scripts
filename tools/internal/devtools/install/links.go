@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -86,12 +87,17 @@ func (l Layout) validateTree() error {
 		return fmt.Errorf("%w: expected a configuration root and explicit links", os.ErrInvalid)
 	}
 
-	for j, name := range l.Links {
+	paths := slices.Concat(l.Links, l.OptionalLinks)
+	if l.Settings != nil {
+		paths = append(paths, l.Settings.Path)
+	}
+
+	for j, name := range paths {
 		if !fs.ValidPath(name) {
 			return fmt.Errorf("%w: invalid link %q", os.ErrInvalid, name)
 		}
 
-		for _, other := range l.Links[:j] {
+		for _, other := range paths[:j] {
 			if name == "." || other == "." || name == other || strings.HasPrefix(name, other+"/") || strings.HasPrefix(other, name+"/") {
 				return fmt.Errorf("%w: overlapping links %q and %q", os.ErrInvalid, name, other)
 			}
@@ -99,6 +105,63 @@ func (l Layout) validateTree() error {
 	}
 
 	return nil
+}
+
+// Resolve optional paths against the same version for both checks and activation.
+func (i *Target) plan(dir string) ([]link, fileUpdate, error) {
+	layout := i.pkg.Layout()
+	if len(layout.OptionalLinks) == 0 && layout.Settings == nil {
+		return i.public, fileUpdate{}, nil
+	}
+
+	home, err := os.OpenRoot(i.home)
+	if err != nil {
+		return nil, fileUpdate{}, fmt.Errorf("open home: %w", err)
+	}
+	defer func() { _ = home.Close() }()
+
+	files, err := os.OpenRoot(filepath.Join(dir, i.entry))
+	if err != nil {
+		return nil, fileUpdate{}, fmt.Errorf("open installed files: %w", err)
+	}
+	defer func() { _ = files.Close() }()
+
+	links := slices.Clone(i.public)
+
+	for _, name := range layout.OptionalLinks {
+		dest := filepath.Join(layout.Root, name)
+		next := filepath.Join(i.home, i.active.path, name)
+
+		if _, err := files.Lstat(name); errors.Is(err, os.ErrNotExist) {
+			// Withdraw only our own link when an overlay disappears.
+			if target, _ := home.Readlink(dest); target == next {
+				links = append(links, link{path: dest, before: target})
+			}
+
+			continue
+		} else if err != nil {
+			return nil, fileUpdate{}, fmt.Errorf("inspect optional path %s: %w", name, err)
+		}
+
+		target, err := readLink(home, dest)
+		if err != nil {
+			return nil, fileUpdate{}, err
+		}
+
+		if target != "" && target != next {
+			return nil, fileUpdate{}, fmt.Errorf("%s: %w", dest, errUnmanaged)
+		}
+
+		links = append(links, link{path: dest, before: target, after: next})
+	}
+
+	if layout.Settings == nil {
+		return links, fileUpdate{}, nil
+	}
+
+	update, err := layout.Settings.prepare(home, files, layout.Root)
+
+	return links, update, err
 }
 
 func (i *Target) versionDir(target, entry string) string {
@@ -111,6 +174,11 @@ func (i *Target) versionDir(target, entry string) string {
 }
 
 func (i *Target) activate(dir string) error {
+	links, update, err := i.plan(dir)
+	if err != nil {
+		return err
+	}
+
 	home, err := os.OpenRoot(i.home)
 	if err != nil {
 		return fmt.Errorf("open home: %w", err)
@@ -118,7 +186,13 @@ func (i *Target) activate(dir string) error {
 	defer func() { _ = home.Close() }()
 
 	i.active.after = filepath.Join(dir, i.entry)
-	if err := publish(home, append([]link{i.active}, i.public...)); err != nil {
+	if i.active.before == "" {
+		links = append([]link{i.active}, links...)
+	} else {
+		links = append(links, i.active)
+	}
+
+	if err := publish(home, links, update); err != nil {
 		return err
 	}
 
@@ -132,34 +206,37 @@ func (i *Target) activate(dir string) error {
 
 // Create missing links before atomically switching the one existing link that
 // changes. Public links stay in place on subsequent upgrades.
-func publish(home *os.Root, links []link) (err error) {
-	var created []link
+func publish(home *os.Root, links []link, update fileUpdate) (err error) {
+	var applied []link
 
 	defer func() {
 		if err != nil {
-			for _, l := range created {
-				if target, _ := home.Readlink(l.path); target == l.after {
-					_ = home.Remove(l.path)
-				}
+			for _, l := range slices.Backward(applied) {
+				l.before, l.after = l.after, l.before
+				err = errors.Join(err, l.apply(home))
 			}
 		}
 	}()
 
-	var change *link
-
 	for _, l := range links {
-		if l.before != "" {
-			if target, err := readLink(home, l.path); err != nil || target != l.before {
-				return fmt.Errorf("%w: %s changed during installation", os.ErrExist, l.path)
-			}
-
-			if l.before != l.after {
-				change = &l
-			}
-
-			continue
+		if err := l.apply(home); err != nil {
+			return err
 		}
 
+		if l.before != l.after {
+			applied = append(applied, l)
+		}
+	}
+
+	if update.changed() {
+		return update.write(home)
+	}
+
+	return nil
+}
+
+func (l link) apply(home *os.Root) error {
+	if l.before == "" {
 		if err := home.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
 			return fmt.Errorf("create link directory: %w", err)
 		}
@@ -168,24 +245,36 @@ func publish(home *os.Root, links []link) (err error) {
 			return fmt.Errorf("link installation: %w", err)
 		}
 
-		created = append(created, l)
-	}
-
-	if change == nil {
 		return nil
 	}
 
-	tmp := change.path + "." + rand.Text()
-	if err := home.Symlink(change.after, tmp); err != nil {
+	if target, err := readLink(home, l.path); err != nil || target != l.before {
+		return fmt.Errorf("%w: %s changed during installation", os.ErrExist, l.path)
+	}
+
+	if l.after == "" {
+		if err := home.Remove(l.path); err != nil {
+			return fmt.Errorf("remove obsolete link: %w", err)
+		}
+
+		return nil
+	}
+
+	if l.before == l.after {
+		return nil
+	}
+
+	tmp := l.path + "." + rand.Text()
+	if err := home.Symlink(l.after, tmp); err != nil {
 		return fmt.Errorf("stage symlink: %w", err)
 	}
 	defer func() { _ = home.Remove(tmp) }()
 
-	if dest, err := readLink(home, change.path); err != nil || dest != change.before {
-		return fmt.Errorf("%w: %s changed during installation", os.ErrExist, change.path)
+	if dest, err := readLink(home, l.path); err != nil || dest != l.before {
+		return fmt.Errorf("%w: %s changed during installation", os.ErrExist, l.path)
 	}
 
-	if err := home.Rename(tmp, change.path); err != nil {
+	if err := home.Rename(tmp, l.path); err != nil {
 		return fmt.Errorf("switch version: %w", err)
 	}
 

@@ -25,10 +25,12 @@ func (c Spec) dir() string { return filepath.Join("config", c.Name) }
 // Layout keeps the receipt and manifest outside the linked configuration.
 func (c Spec) Layout() install.Layout {
 	return install.Layout{
-		Parent: filepath.Join("configs", c.Name),
-		Entry:  c.dir(),
-		Root:   c.HomePath(),
-		Links:  c.Links,
+		Parent:        filepath.Join("configs", c.Name),
+		Entry:         c.dir(),
+		Root:          c.HomePath(),
+		Links:         c.Links,
+		OptionalLinks: c.OptionalLinks,
+		Settings:      c.Settings,
 	}
 }
 
