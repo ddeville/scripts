@@ -8,17 +8,34 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/ddeville/scripts/tools/internal/devtools"
+	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 )
 
 // Bundle hashes the compressed bytes that will be sent over SSH.
-func (c Spec) Bundle(ctx context.Context, home string, dst io.Writer) (devtools.Receipt, error) {
+func (c Spec) Bundle(ctx context.Context, home string, files bundle.Files, dst io.Writer) (devtools.Receipt, error) {
+	if c.Pack == nil {
+		files = files.Select(c.Links)
+	}
+
+	if len(files) == 0 {
+		return devtools.Receipt{}, fmt.Errorf("%w: no files for %s", os.ErrNotExist, c.Name)
+	}
+
 	hash := sha256.New()
 	gz := gzip.NewWriter(io.MultiWriter(dst, hash))
 	tw := tar.NewWriter(gz)
 
-	if err := c.Pack(ctx, home, tw); err != nil {
+	var err error
+	if c.Pack == nil {
+		err = files.Pack(tw)
+	} else {
+		err = c.Pack(ctx, home, files, tw)
+	}
+
+	if err != nil {
 		return devtools.Receipt{}, fmt.Errorf("pack %s: %w", c.Name, err)
 	}
 

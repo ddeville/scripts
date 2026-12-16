@@ -1,15 +1,14 @@
 package main
 
 import (
-	"archive/tar"
-	"context"
 	"errors"
-	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/ddeville/scripts/tools/internal/devtools/config"
+	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 )
 
 func TestConfigRepair(t *testing.T) {
@@ -17,41 +16,29 @@ func TestConfigRepair(t *testing.T) {
 
 	const extra = "extras/theme"
 
-	builds := 0
-	spec := config.Spec{
-		Name: "sample",
-		Pack: func(_ context.Context, _ string, dst *tar.Writer) error {
-			builds++
-
-			for _, name := range []string{"settings", extra} {
-				if err := dst.WriteHeader(&tar.Header{Name: name, Mode: 0o644}); err != nil {
-					return fmt.Errorf("write %s: %w", name, err)
-				}
-			}
-
-			return nil
-		},
-	}
+	spec := config.Spec{Name: "sample", Links: []string{"."}}
+	files := bundle.Files{"settings": {}, extra: []byte("theme")}
 
 	i := installer{home: t.TempDir()}
-	if _, err := i.runConfig(t.Context(), spec, options{}); err != nil {
+	if _, err := i.runConfig(t.Context(), spec, files, options{}); err != nil {
 		t.Fatal(err)
 	}
 
-	path := filepath.Join(i.home, ".config", spec.Name, extra)
-	if err := os.Remove(path); err != nil {
+	dir := filepath.Join(i.home, ".config", spec.Name)
+	if err := os.Remove(filepath.Join(dir, extra)); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := i.runConfig(t.Context(), spec, options{check: true}); !errors.Is(err, errCheck) || builds != 1 {
-		t.Fatalf("check should detect damage without rebuilding, got %v after %d builds", err, builds)
+	if _, err := i.runConfig(t.Context(), spec, nil, options{check: true}); !errors.Is(err, errCheck) {
+		t.Fatalf("check should detect damage without source files, got %v", err)
 	}
 
-	if _, err := i.runConfig(t.Context(), spec, options{}); err != nil {
+	if _, err := i.runConfig(t.Context(), spec, files, options{}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("install did not restore the missing file: %v", err)
+	data, err := fs.ReadFile(os.DirFS(dir), extra)
+	if err != nil || string(data) != "theme" {
+		t.Fatalf("restored file = %q, %v", data, err)
 	}
 }

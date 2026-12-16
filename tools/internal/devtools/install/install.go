@@ -3,7 +3,6 @@ package install
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -28,17 +27,21 @@ type Package interface {
 	Verify(ctx context.Context, dir, version string) error
 }
 
-// Layout describes where a package is stored and how it is exposed to the user.
+// Layout exposes either a single executable or a tree with stable public links.
 type Layout struct {
-	Link   string // User-facing symlink relative to the home directory.
-	Parent string // Version directory relative to ~/.local/share/devbox.
-	Entry  string // Target of the symlink relative to the staged version.
+	Parent string   // Version directory relative to ~/.local/share/devbox.
+	Entry  string   // Target of the symlink relative to the staged version.
+	Direct string   // Direct executable link relative to home.
+	Root   string   // Home-relative root for a tree.
+	Links  []string // Paths under Root exposed through the tree's current version.
 }
 
-// Target keeps the link observed before preparing a replacement.
+// Target keeps the links observed before preparing a replacement.
 type Target struct {
 	pkg                          Package
-	link, parent, entry, current string
+	home, parent, entry, current string
+	active                       link
+	public                       []link
 }
 
 var (
@@ -46,22 +49,20 @@ var (
 	errUnmanaged = errors.New("not managed by devbox-bootstrap")
 )
 
-// Open checks ownership of the link before preparing a replacement.
+// Open checks ownership of the links before preparing a replacement.
 func Open(home string, pkg Package) (*Target, error) {
 	layout := pkg.Layout()
+	parent := filepath.Join(".local", "share", "devbox", layout.Parent)
 	target := &Target{
 		pkg:    pkg,
-		link:   filepath.Join(home, layout.Link),
-		parent: filepath.Join(home, ".local", "share", "devbox", layout.Parent),
+		home:   home,
+		parent: filepath.Join(home, parent),
 		entry:  layout.Entry,
 	}
 
-	current, err := target.managedDir()
-	if err != nil {
+	if err := target.inspectLinks(layout, parent); err != nil {
 		return nil, err
 	}
-
-	target.current = current
 
 	return target, nil
 }
@@ -97,6 +98,12 @@ func Inspect(ctx context.Context, home string, pkg Package) (*Target, Status, er
 func (i *Target) check(ctx context.Context) (devtools.Receipt, error) {
 	if !i.Managed() {
 		return devtools.Receipt{}, errMissing
+	}
+
+	for _, l := range i.public {
+		if l.before != l.after {
+			return devtools.Receipt{}, fmt.Errorf("%w: missing or outdated link %s", errMissing, l.path)
+		}
 	}
 
 	r, err := devtools.ReadReceipt(filepath.Join(i.current, "release.json"))
@@ -171,60 +178,19 @@ func (i *Target) prune(older []os.DirEntry) {
 			continue
 		}
 
-		r, err := devtools.ReadReceipt(filepath.Join(dir, "release.json"))
-		if err != nil {
-			continue
-		}
-
-		version, err := i.pkg.Version(r)
-		if err == nil && strings.HasPrefix(entry.Name(), version+"-") {
+		if i.ownsVersion(dir) {
 			_ = os.RemoveAll(dir)
 		}
 	}
 }
 
-// Only links to this package's own version directories belong to the installer.
-func (i *Target) managedDir() (string, error) {
-	target, err := os.Readlink(i.link)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+func (i *Target) ownsVersion(dir string) bool {
+	r, err := devtools.ReadReceipt(filepath.Join(dir, "release.json"))
+	if err != nil {
+		return false
 	}
 
-	dir, ok := strings.CutSuffix(target, string(filepath.Separator)+i.entry)
-	if err != nil || !ok || filepath.Dir(dir) != i.parent || filepath.Join(dir, i.entry) != target {
-		return "", fmt.Errorf("%s: %w", i.link, errUnmanaged)
-	}
+	version, err := i.pkg.Version(r)
 
-	return dir, nil
-}
-
-func (i *Target) activate(dir string) error {
-	if err := os.MkdirAll(filepath.Dir(i.link), 0o700); err != nil {
-		return fmt.Errorf("create link directory: %w", err)
-	}
-
-	target := filepath.Join(dir, i.entry)
-	if i.current == "" {
-		if err := os.Symlink(target, i.link); err != nil {
-			return fmt.Errorf("link installation: %w", err)
-		}
-
-		return nil
-	}
-
-	tmp := i.link + "." + rand.Text()
-	if err := os.Symlink(target, tmp); err != nil {
-		return fmt.Errorf("stage symlink: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp) }()
-
-	if dest, err := i.managedDir(); err != nil || dest != i.current {
-		return fmt.Errorf("%w: %s changed during installation", os.ErrExist, i.link)
-	}
-
-	if err := os.Rename(tmp, i.link); err != nil {
-		return fmt.Errorf("switch version: %w", err)
-	}
-
-	return nil
+	return err == nil && strings.HasPrefix(filepath.Base(dir), version+"-")
 }

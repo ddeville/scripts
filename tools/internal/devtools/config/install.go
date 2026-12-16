@@ -20,12 +20,15 @@ var errInvalidConfig = errors.New("invalid configuration")
 // ID distinguishes the configuration from a tool with the same name.
 func (c Spec) ID() install.ID { return install.ID{Kind: "config", Name: c.Name} }
 
+func (c Spec) dir() string { return filepath.Join("config", c.Name) }
+
 // Layout keeps the receipt and manifest outside the linked configuration.
 func (c Spec) Layout() install.Layout {
 	return install.Layout{
-		Link:   filepath.Join(".config", c.Name),
 		Parent: filepath.Join("configs", c.Name),
-		Entry:  filepath.Join("config", c.Name),
+		Entry:  c.dir(),
+		Root:   c.HomePath(),
+		Links:  c.Links,
 	}
 }
 
@@ -40,12 +43,11 @@ func (c Spec) Version(r devtools.Receipt) (string, error) {
 
 // Unpack extracts the bundle and records the files to check on subsequent runs.
 func (c Spec) Unpack(_ context.Context, _ devtools.Receipt, root *os.Root, src *os.File) error {
-	entry := c.Layout().Entry
-	if err := root.MkdirAll(entry, 0o700); err != nil {
+	if err := root.MkdirAll(c.dir(), 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
 
-	files, err := root.OpenRoot(entry)
+	files, err := root.OpenRoot(c.dir())
 	if err != nil {
 		return fmt.Errorf("open config directory: %w", err)
 	}
@@ -96,11 +98,17 @@ func (c Spec) Verify(_ context.Context, dir, _ string) error {
 		return fmt.Errorf("decode config manifest: %w", err)
 	}
 
-	files, err := root.OpenRoot(c.Layout().Entry)
+	files, err := root.OpenRoot(c.dir())
 	if err != nil {
 		return fmt.Errorf("open config files: %w", err)
 	}
 	defer func() { _ = files.Close() }()
+
+	for _, link := range c.Links {
+		if _, err := files.Lstat(link); err != nil {
+			return fmt.Errorf("check exported path %s: %w", link, err)
+		}
+	}
 
 	for name, size := range sizes {
 		info, err := files.Lstat(name)

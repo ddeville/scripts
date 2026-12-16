@@ -8,6 +8,7 @@ import (
 
 	"github.com/ddeville/scripts/tools/internal/devtools"
 	"github.com/ddeville/scripts/tools/internal/devtools/config"
+	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 	"github.com/ddeville/scripts/tools/internal/devtools/install"
 	"github.com/ddeville/scripts/tools/internal/devtools/remote"
 	"github.com/ddeville/scripts/tools/internal/devtools/tool"
@@ -115,7 +116,7 @@ func (i *installer) runTool(ctx context.Context, t tool.Spec, opts options) (str
 	return "installed " + a.Version, nil
 }
 
-func (i *installer) runConfig(ctx context.Context, spec config.Spec, opts options) (string, error) {
+func (i *installer) runConfig(ctx context.Context, spec config.Spec, files bundle.Files, opts options) (string, error) {
 	status, activate, err := i.inspect(ctx, spec)
 	if err != nil {
 		return "", err
@@ -131,7 +132,7 @@ func (i *installer) runConfig(ctx context.Context, spec config.Spec, opts option
 	}
 	defer func() { _ = os.Remove(f.Name()) }()
 
-	r, err := spec.Bundle(ctx, i.home, f)
+	r, err := spec.Bundle(ctx, i.home, files, f)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return "", fmt.Errorf("bundle configuration: %w", err)
 	}

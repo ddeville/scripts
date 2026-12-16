@@ -14,6 +14,8 @@ import (
 	"github.com/ddeville/scripts/tools/internal/cli"
 	"github.com/ddeville/scripts/tools/internal/devtools/arch"
 	"github.com/ddeville/scripts/tools/internal/devtools/config"
+	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
+	"github.com/ddeville/scripts/tools/internal/devtools/config/stow"
 	"github.com/ddeville/scripts/tools/internal/devtools/remote"
 	"github.com/ddeville/scripts/tools/internal/devtools/tool"
 	"github.com/ddeville/scripts/tools/internal/tui"
@@ -139,9 +141,27 @@ func (i *installer) runProfile(cmd *cobra.Command, tools []tool.Spec, p profile,
 		}
 	}
 
+	var (
+		roots   []string
+		configs map[string]bundle.Files
+	)
+
 	for _, spec := range config.Catalog() {
 		if slices.Contains(p.Configs, spec.Name) {
-			tasks = append(tasks, task{spec.Name + "-config", func() (string, error) { return i.runConfig(ctx, spec, opts) }})
+			root := spec.HomePath()
+			roots = append(roots, root)
+			tasks = append(tasks, task{spec.Name + "-config", func() (string, error) {
+				return i.runConfig(ctx, spec, configs[root], opts)
+			}})
+		}
+	}
+
+	if len(roots) > 0 && !opts.check {
+		var err error
+
+		configs, err = stow.Collect(ctx, i.home, roots)
+		if err != nil {
+			return fmt.Errorf("prepare configurations: %w", err)
 		}
 	}
 

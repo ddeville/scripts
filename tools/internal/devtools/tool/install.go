@@ -23,7 +23,7 @@ func (t Spec) ID() install.ID { return install.ID{Kind: "tool", Name: t.Name} }
 // Layout exposes the staged executable in ~/.local/bin.
 func (t Spec) Layout() install.Layout {
 	return install.Layout{
-		Link:   filepath.Join(".local/bin", t.Name),
+		Direct: filepath.Join(".local/bin", t.Name),
 		Parent: filepath.Join("tools", t.Name),
 		Entry:  filepath.Join("bin", t.Name),
 	}

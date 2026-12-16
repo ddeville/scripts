@@ -10,4 +10,6 @@ tools:
   - rg
   - zmx
 configs:
+  - fish
   - nvim
+  - ripgrep
