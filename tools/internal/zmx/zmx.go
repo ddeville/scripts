@@ -140,7 +140,12 @@ else
     case "$1" in
     editor) set -- "$2" sh -c "exec ${EDITOR:-nvim}" ;;
     codex) set -- "$2" codex ;;
-    *) set -- "$2" ;;
+    *)
+        if fish=$(command -v fish); then
+            export SHELL="$fish"
+        fi
+        set -- "$2"
+        ;;
     esac
 fi
 printf '\000'
