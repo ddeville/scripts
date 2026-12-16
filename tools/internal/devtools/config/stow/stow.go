@@ -5,29 +5,58 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 )
 
-// Collect stages the Linux packages once, even when the host runs macOS.
-// Each home-relative root gets its own snapshot of tracked regular files.
-func Collect(ctx context.Context, home string, roots []string) (map[string]bundle.Files, error) {
-	dir := filepath.Join(home, "scripts", "config")
+// Source selects a home-relative root from a Stow tree in the scripts checkout.
+type Source struct {
+	Tree string
+	Root string
+}
+
+// Collect stages the Linux packages once per tree, even when the host runs macOS.
+func Collect(ctx context.Context, home string, sources []Source) (map[Source]bundle.Files, error) {
+	snapshots := make(map[Source]bundle.Files, len(sources))
+	trees := make(map[string]map[string]bundle.Files)
+
+	for _, source := range sources {
+		if trees[source.Tree] == nil {
+			trees[source.Tree] = make(map[string]bundle.Files)
+		}
+
+		files := make(bundle.Files)
+		trees[source.Tree][source.Root] = files
+		snapshots[source] = files
+	}
+
+	for _, tree := range slices.Sorted(maps.Keys(trees)) {
+		if err := stage(ctx, filepath.Join(home, "scripts", tree), trees[tree]); err != nil {
+			return nil, fmt.Errorf("stage %s: %w", tree, err)
+		}
+	}
+
+	return snapshots, nil
+}
+
+func stage(ctx context.Context, dir string, roots map[string]bundle.Files) error {
 	packages := []string{"common", "linux"}
 
 	if info, err := os.Stat(filepath.Join(dir, "openai")); err == nil && info.IsDir() {
 		packages = append(packages, "openai")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("inspect openai package: %w", err)
+		return fmt.Errorf("inspect openai package: %w", err)
 	}
 
 	target, err := os.MkdirTemp("", "devbox-stow-*")
 	if err != nil {
-		return nil, fmt.Errorf("create Stow target: %w", err)
+		return fmt.Errorf("create Stow target: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(target) }()
 
@@ -39,24 +68,19 @@ func Collect(ctx context.Context, home string, roots []string) (map[string]bundl
 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if len(out) == 0 {
-			return nil, fmt.Errorf("stage Linux configuration: %w", err)
+			return fmt.Errorf("run Stow: %w", err)
 		}
 
-		return nil, fmt.Errorf("stage Linux configuration: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-
-	configs := make(map[string]bundle.Files, len(roots))
-	for _, root := range roots {
-		configs[root] = make(bundle.Files)
+		return fmt.Errorf("run Stow: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 
 	for _, pkg := range packages {
-		if err := collect(ctx, filepath.Join(dir, pkg), target, configs); err != nil {
-			return nil, fmt.Errorf("collect %s: %w", pkg, err)
+		if err := collect(ctx, filepath.Join(dir, pkg), target, roots); err != nil {
+			return fmt.Errorf("collect %s: %w", pkg, err)
 		}
 	}
 
-	return configs, nil
+	return nil
 }
 
 func collect(ctx context.Context, pkg, target string, configs map[string]bundle.Files) error {
@@ -119,7 +143,7 @@ func collect(ctx context.Context, pkg, target string, configs map[string]bundle.
 
 		for base, files := range configs {
 			if rel, ok := strings.CutPrefix(path, base+"/"); ok {
-				files[rel] = data
+				files[rel] = bundle.File{Data: data, Executable: info.Mode()&0o100 != 0}
 			}
 		}
 	}

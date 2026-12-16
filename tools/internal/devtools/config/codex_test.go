@@ -20,13 +20,13 @@ func codexFixture(t *testing.T) (config.Spec, bundle.Files) {
 	t.Helper()
 
 	files := bundle.Files{
-		"AGENTS.md":                        []byte("instructions"),
-		"skills/personal/example/SKILL.md": []byte("personal"),
-		"config.shared.toml": []byte(`approval_policy = "on-request"
+		"AGENTS.md":                        {Data: []byte("instructions")},
+		"skills/personal/example/SKILL.md": {Data: []byte("personal")},
+		"config.shared.toml": {Data: []byte(`approval_policy = "on-request"
 [tui]
 theme = "dark"
 terminal_title = ["thread-id"]
-`),
+`)},
 	}
 
 	for _, spec := range config.Catalog() {
@@ -109,7 +109,7 @@ func TestCodexWorkSkills(t *testing.T) {
 
 	const skill = "skills/openai/example/SKILL.md"
 
-	files[skill] = []byte("work")
+	files[skill] = bundle.File{Data: []byte("work")}
 	apply(t, home, spec, files)
 
 	if data, err := fs.ReadFile(os.DirFS(work), "example/SKILL.md"); err != nil || string(data) != "work" {
@@ -146,7 +146,7 @@ func TestCodexInvalidSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	files["AGENTS.md"] = []byte("replacement")
+	files["AGENTS.md"] = bundle.File{Data: []byte("replacement")}
 	r, path := artifact(t, home, spec, files)
 
 	target, err := install.Open(home, spec)

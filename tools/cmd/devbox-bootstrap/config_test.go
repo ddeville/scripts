@@ -17,7 +17,7 @@ func TestConfigRepair(t *testing.T) {
 	const extra = "extras/theme"
 
 	spec := config.Spec{Name: "sample", Links: []string{"."}}
-	files := bundle.Files{"settings": {}, extra: []byte("theme")}
+	files := bundle.Files{"settings": {}, extra: {Data: []byte("theme")}}
 
 	i := installer{home: t.TempDir()}
 	if _, err := i.runConfig(t.Context(), spec, files, options{}); err != nil {

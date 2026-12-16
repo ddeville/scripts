@@ -142,24 +142,24 @@ func (i *installer) runProfile(cmd *cobra.Command, tools []tool.Spec, p profile,
 	}
 
 	var (
-		roots   []string
-		configs map[string]bundle.Files
+		sources []stow.Source
+		configs map[stow.Source]bundle.Files
 	)
 
 	for _, spec := range config.Catalog() {
 		if slices.Contains(p.Configs, spec.Name) {
-			root := spec.HomePath()
-			roots = append(roots, root)
+			source := spec.Source()
+			sources = append(sources, source)
 			tasks = append(tasks, task{spec.Name + "-config", func() (string, error) {
-				return i.runConfig(ctx, spec, configs[root], opts)
+				return i.runConfig(ctx, spec, configs[source], opts)
 			}})
 		}
 	}
 
-	if len(roots) > 0 && !opts.check {
+	if len(sources) > 0 && !opts.check {
 		var err error
 
-		configs, err = stow.Collect(ctx, i.home, roots)
+		configs, err = stow.Collect(ctx, i.home, sources)
 		if err != nil {
 			return fmt.Errorf("prepare configurations: %w", err)
 		}

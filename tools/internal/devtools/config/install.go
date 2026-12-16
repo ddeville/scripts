@@ -17,6 +17,11 @@ import (
 
 var errInvalidConfig = errors.New("invalid configuration")
 
+type fileRecord struct {
+	Size       int64 `json:"size"`
+	Executable bool  `json:"executable,omitempty"`
+}
+
 // ID distinguishes the configuration from a tool with the same name.
 func (c Spec) ID() install.ID { return install.ID{Kind: "config", Name: c.Name} }
 
@@ -27,9 +32,10 @@ func (c Spec) Layout() install.Layout {
 	return install.Layout{
 		Parent:        filepath.Join("configs", c.Name),
 		Entry:         c.dir(),
-		Root:          c.HomePath(),
+		Root:          c.Source().Root,
 		Links:         c.Links,
 		OptionalLinks: c.OptionalLinks,
+		SharedDirs:    c.SharedDirs,
 		Settings:      c.Settings,
 	}
 }
@@ -55,14 +61,14 @@ func (c Spec) Unpack(_ context.Context, _ devtools.Receipt, root *os.Root, src *
 	}
 	defer func() { _ = files.Close() }()
 
-	sizes := make(map[string]int64)
+	manifest := make(map[string]fileRecord)
 
 	err = install.ExtractGzip(src, func(h *tar.Header, data io.Reader) error {
 		if err := install.ExtractFile(files, h.Name, data, h.FileInfo().Mode().Perm()&0o755); err != nil {
 			return fmt.Errorf("extract config file: %w", err)
 		}
 
-		sizes[h.Name] = h.Size
+		manifest[h.Name] = fileRecord{Size: h.Size, Executable: h.Mode&0o100 != 0}
 
 		return nil
 	})
@@ -70,7 +76,7 @@ func (c Spec) Unpack(_ context.Context, _ devtools.Receipt, root *os.Root, src *
 		return fmt.Errorf("read %s bundle: %w", c.Name, err)
 	}
 
-	data, err := json.Marshal(sizes)
+	data, err := json.Marshal(manifest)
 	if err != nil {
 		return fmt.Errorf("encode config manifest: %w", err)
 	}
@@ -95,9 +101,19 @@ func (c Spec) Verify(_ context.Context, dir, _ string) error {
 		return fmt.Errorf("read config manifest: %w", err)
 	}
 
+	var manifest map[string]fileRecord
+
+	// Size-only manifests can still verify their original guarantees.
 	var sizes map[string]int64
-	if err := json.Unmarshal(data, &sizes); err != nil {
-		return fmt.Errorf("decode config manifest: %w", err)
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		if json.Unmarshal(data, &sizes) != nil {
+			return fmt.Errorf("decode config manifest: %w", err)
+		}
+
+		manifest = make(map[string]fileRecord, len(sizes))
+		for name, size := range sizes {
+			manifest[name] = fileRecord{Size: size}
+		}
 	}
 
 	files, err := root.OpenRoot(c.dir())
@@ -112,13 +128,14 @@ func (c Spec) Verify(_ context.Context, dir, _ string) error {
 		}
 	}
 
-	for name, size := range sizes {
+	for name, want := range manifest {
 		info, err := files.Lstat(name)
 		if err != nil {
 			return fmt.Errorf("check config file %s: %w", name, err)
 		}
 
-		if !info.Mode().IsRegular() || info.Size() != size {
+		executable := info.Mode()&0o100 != 0
+		if !info.Mode().IsRegular() || info.Size() != want.Size || (sizes == nil && executable != want.Executable) {
 			return fmt.Errorf("%w: unexpected config file %s", errInvalidConfig, name)
 		}
 	}

@@ -19,9 +19,9 @@ func TestSharedRoot(t *testing.T) {
 	home := t.TempDir()
 	spec := config.Spec{Name: "sample", Root: ".sample", Links: []string{"guide", "skills/team"}}
 	files := bundle.Files{
-		"guide":             []byte("first"),
-		"skills/team/skill": []byte("first"),
-		"skills/team-local": []byte("unrelated"),
+		"guide":             {Data: []byte("first")},
+		"skills/team/skill": {Data: []byte("first")},
+		"skills/team-local": {Data: []byte("unrelated")},
 	}
 	root := filepath.Join(home, spec.Root)
 	current := filepath.Join(home, ".local/share/devbox/configs/sample/current")
@@ -48,8 +48,8 @@ func TestSharedRoot(t *testing.T) {
 		t.Fatalf("unexpected file outside the selected subtree: %v", err)
 	}
 
-	files["guide"] = []byte("second")
-	files["skills/team/skill"] = []byte("second")
+	files["guide"] = bundle.File{Data: []byte("second")}
+	files["skills/team/skill"] = bundle.File{Data: []byte("second")}
 	apply(t, home, spec, files)
 
 	if readLink(t, current) == first {
@@ -110,6 +110,55 @@ func TestUnmanagedLink(t *testing.T) {
 
 	if got := readLink(t, path); got != "elsewhere" {
 		t.Fatalf("unrelated link changed to %s", got)
+	}
+}
+
+func TestSharedDirectories(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	spec := config.Spec{Name: "scripts", Root: ".local", SharedDirs: []string{"bin", "lib"}}
+	files := bundle.Files{
+		"bin/tool":  {Data: []byte("first"), Executable: true},
+		"lib/utils": {Data: []byte("helpers")},
+	}
+	apply(t, home, spec, files)
+
+	root := filepath.Join(home, spec.Root)
+	command := filepath.Join(root, "bin/tool")
+	library := filepath.Join(root, "lib/utils")
+	local := filepath.Join(root, "bin/local")
+
+	if err := os.Symlink("/bin/sh", local); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Stat(library); err != nil || info.Mode()&0o111 != 0 {
+		t.Fatalf("expected a non-executable library: %v, %v", info, err)
+	}
+
+	if err := os.Chmod(command, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, status, err := install.Inspect(t.Context(), home, spec); err != nil || status.Problem == "" {
+		t.Fatalf("expected a missing executable bit to fail inspection: %+v, %v", status, err)
+	}
+
+	delete(files, "lib/utils")
+	files["bin/tool"] = bundle.File{Data: []byte("updated"), Executable: true}
+	apply(t, home, spec, files)
+
+	if info, err := os.Stat(command); err != nil || info.Mode()&0o100 == 0 {
+		t.Fatalf("expected executable command: %v, %v", info, err)
+	}
+
+	if _, err := os.Lstat(library); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("obsolete library link remains: %v", err)
+	}
+
+	if got := readLink(t, local); got != "/bin/sh" {
+		t.Fatalf("unrelated symlink changed to %s", got)
 	}
 }
 

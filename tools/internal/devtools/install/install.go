@@ -35,6 +35,7 @@ type Layout struct {
 	Root          string    // Home-relative root for a tree.
 	Links         []string  // Paths under Root exposed through the tree's current version.
 	OptionalLinks []string  // Expose only when supplied by this version.
+	SharedDirs    []string  // Directories whose children are linked individually.
 	Settings      *Settings // Shared values merged into a writable file under Root.
 }
 

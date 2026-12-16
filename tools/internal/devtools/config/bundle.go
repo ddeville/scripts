@@ -18,7 +18,7 @@ import (
 // Bundle hashes the compressed bytes that will be sent over SSH.
 func (c Spec) Bundle(ctx context.Context, home string, files bundle.Files, dst io.Writer) (devtools.Receipt, error) {
 	if c.Pack == nil {
-		paths := slices.Concat(c.Links, c.OptionalLinks)
+		paths := slices.Concat(c.Links, c.OptionalLinks, c.SharedDirs)
 		if c.Settings != nil {
 			paths = append(paths, c.Settings.Source)
 		}

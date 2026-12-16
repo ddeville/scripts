@@ -11,8 +11,14 @@ import (
 	"strings"
 )
 
+// File retains the executable bit without copying host-specific permissions.
+type File struct {
+	Data       []byte
+	Executable bool
+}
+
 // Files is a snapshot keyed by paths relative to a single configuration directory.
-type Files map[string][]byte
+type Files map[string]File
 
 // Select keeps the requested files and the contents of requested directories.
 func (files Files) Select(paths []string) Files {
@@ -37,8 +43,14 @@ func (files Files) Select(paths []string) Files {
 // Pack writes files in a stable order with normalized permissions and timestamps.
 func (files Files) Pack(dst *tar.Writer) error {
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		data := files[name]
-		if err := WriteFile(dst, name, 0o644, int64(len(data)), bytes.NewReader(data)); err != nil {
+		file := files[name]
+		mode := int64(0o644)
+
+		if file.Executable {
+			mode = 0o755
+		}
+
+		if err := WriteFile(dst, name, mode, int64(len(file.Data)), bytes.NewReader(file.Data)); err != nil {
 			return err
 		}
 	}

@@ -29,7 +29,7 @@ type lockfile map[string]struct {
 // A fixed order and normalized tar headers keep the digest independent of mtimes.
 func Pack(ctx context.Context, home string, files bundle.Files, tw *tar.Writer) error {
 	var plugins lockfile
-	if err := json.Unmarshal(files["lazy-lock.json"], &plugins); err != nil {
+	if err := json.Unmarshal(files["lazy-lock.json"].Data, &plugins); err != nil {
 		return fmt.Errorf("decode lazy-lock.json: %w", err)
 	}
 

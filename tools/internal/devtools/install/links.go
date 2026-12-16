@@ -83,11 +83,11 @@ func (i *Target) inspectLinks(layout Layout, parent string) error {
 }
 
 func (l Layout) validateTree() error {
-	if !fs.ValidPath(l.Root) || l.Root == "." || len(l.Links) == 0 {
-		return fmt.Errorf("%w: expected a configuration root and explicit links", os.ErrInvalid)
+	if !fs.ValidPath(l.Root) || l.Root == "." || len(l.Links)+len(l.SharedDirs) == 0 {
+		return fmt.Errorf("%w: expected a configuration root and exported paths", os.ErrInvalid)
 	}
 
-	paths := slices.Concat(l.Links, l.OptionalLinks)
+	paths := slices.Concat(l.Links, l.OptionalLinks, l.SharedDirs)
 	if l.Settings != nil {
 		paths = append(paths, l.Settings.Path)
 	}
@@ -107,10 +107,44 @@ func (l Layout) validateTree() error {
 	return nil
 }
 
+// Include existing symlinks so a removed script follows the same ownership
+// checks and rollback path as a withdrawn optional link.
+func (l Layout) optionalPaths(home, files *os.Root) ([]string, error) {
+	paths := slices.Clone(l.OptionalLinks)
+
+	for _, dir := range l.SharedDirs {
+		entries, err := fs.ReadDir(files.FS(), dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("list bundled %s: %w", dir, err)
+		}
+
+		for _, entry := range entries {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+
+		dest := filepath.Join(l.Root, dir)
+
+		existing, err := fs.ReadDir(home.FS(), dest)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("list shared %s: %w", dest, err)
+		}
+
+		for _, entry := range existing {
+			if entry.Type()&fs.ModeSymlink != 0 {
+				paths = append(paths, filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+
+	slices.Sort(paths)
+
+	return slices.Compact(paths), nil
+}
+
 // Resolve optional paths against the same version for both checks and activation.
 func (i *Target) plan(dir string) ([]link, fileUpdate, error) {
 	layout := i.pkg.Layout()
-	if len(layout.OptionalLinks) == 0 && layout.Settings == nil {
+	if len(layout.OptionalLinks) == 0 && len(layout.SharedDirs) == 0 && layout.Settings == nil {
 		return i.public, fileUpdate{}, nil
 	}
 
@@ -126,14 +160,19 @@ func (i *Target) plan(dir string) ([]link, fileUpdate, error) {
 	}
 	defer func() { _ = files.Close() }()
 
+	paths, err := layout.optionalPaths(home, files)
+	if err != nil {
+		return nil, fileUpdate{}, err
+	}
+
 	links := slices.Clone(i.public)
 
-	for _, name := range layout.OptionalLinks {
+	for _, name := range paths {
 		dest := filepath.Join(layout.Root, name)
 		next := filepath.Join(i.home, i.active.path, name)
 
 		if _, err := files.Lstat(name); errors.Is(err, os.ErrNotExist) {
-			// Withdraw only our own link when an overlay disappears.
+			// Only withdraw a link pointing to our own version.
 			if target, _ := home.Readlink(dest); target == next {
 				links = append(links, link{path: dest, before: target})
 			}

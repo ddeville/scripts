@@ -25,7 +25,7 @@ func Pack(_ context.Context, _ string, files bundle.Files, dst *tar.Writer) erro
 	}
 
 	files = maps.Clone(files)
-	files[Entry] = startup
+	files[Entry] = bundle.File{Data: startup}
 
 	if err := files.Pack(dst); err != nil {
 		return fmt.Errorf("pack Fish configuration: %w", err)
