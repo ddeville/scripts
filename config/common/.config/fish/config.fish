@@ -10,6 +10,6 @@ if status is-interactive; and set -q TMUX TMUX_PANE
 end
 
 # Sometimes this is not set correctly if only the Xcode CLI tools are installed
-if test (uname) = Darwin && ! test -n "$SDKROOT"
-    set -gx SDKROOT (xcrun --sdk macosx --show-sdk-path)
+if test (uname) = Darwin && test -z "$SDKROOT"
+    set -gx SDKROOT (xcrun --sdk macosx --show-sdk-path | path dirname)/MacOSX.sdk
 end
