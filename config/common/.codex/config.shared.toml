@@ -1,10 +1,16 @@
 approval_policy = "on-request"
 approvals_reviewer = "auto_review"
+file_opener = "none"
 sandbox_mode = "workspace-write"
 web_search = "cached"
 
 [features]
 memories = true
+omit_skill_descriptions = false
+
+[tui.keymap.global]
+toggle_fast_mode = "leader f"
+toggle_vim_mode = "leader m"
 
 [tui.keymap.chat]
 open_presets = "leader p"
@@ -14,7 +20,16 @@ animations = false
 fullscreen_transcript = false
 notification_method = "auto"
 show_tooltips = false
-status_line = ["model-with-reasoning", "context-used", "current-dir", "git-branch", "codex-version", "fast-mode", "run-state"]
+status_line = [
+  "model-with-reasoning",
+  "context-used",
+  "current-dir",
+  "git-branch",
+  "pull-request-number",
+  "branch-changes",
+  "codex-version",
+  "run-state",
+]
 terminal_title = ["activity", "thread-name", "project-name", "thread-id"]
 theme = "gruvbox-dark"
 
