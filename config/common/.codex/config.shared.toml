@@ -6,6 +6,9 @@ web_search = "cached"
 [features]
 memories = true
 
+[tui.keymap.chat]
+open_presets = "leader p"
+
 [tui]
 animations = false
 fullscreen_transcript = false
