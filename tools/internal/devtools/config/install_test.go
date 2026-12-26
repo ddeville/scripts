@@ -13,81 +13,6 @@ import (
 	"github.com/ddeville/scripts/tools/internal/devtools/install"
 )
 
-func TestSharedRoot(t *testing.T) {
-	t.Parallel()
-
-	home := t.TempDir()
-	spec := config.Spec{Name: "sample", Root: ".sample", Links: []string{"guide", "skills/team"}}
-	files := bundle.Files{
-		"guide":             {Data: []byte("first")},
-		"skills/team/skill": {Data: []byte("first")},
-		"skills/team-local": {Data: []byte("unrelated")},
-	}
-	root := filepath.Join(home, spec.Root)
-	current := filepath.Join(home, ".local/share/devbox/configs/sample/current")
-
-	if err := os.Mkdir(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(filepath.Join(root, "state"), []byte("local"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	apply(t, home, spec, files)
-
-	guide := filepath.Join(root, "guide")
-
-	original, err := os.Lstat(guide)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	first := readLink(t, current)
-	if _, err := os.Stat(filepath.Join(current, "skills/team-local")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unexpected file outside the selected subtree: %v", err)
-	}
-
-	files["guide"] = bundle.File{Data: []byte("second")}
-	files["skills/team/skill"] = bundle.File{Data: []byte("second")}
-	apply(t, home, spec, files)
-
-	if readLink(t, current) == first {
-		t.Fatal("current still points to the first version")
-	}
-
-	if updated, err := os.Lstat(guide); err != nil || !os.SameFile(original, updated) {
-		t.Fatalf("update replaced the public link: %v", err)
-	}
-
-	for _, name := range spec.Links {
-		if got := readLink(t, filepath.Join(root, name)); got != filepath.Join(current, name) {
-			t.Fatalf("%s points to %s", name, got)
-		}
-	}
-
-	for name, want := range map[string]string{"guide": "second", "skills/team/skill": "second", "state": "local"} {
-		got, err := fs.ReadFile(os.DirFS(root), name)
-		if err != nil || string(got) != want {
-			t.Fatalf("%s = %q, %v", name, got, err)
-		}
-	}
-
-	if err := os.Remove(guide); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, status, err := install.Inspect(t.Context(), home, spec); err != nil || status.Problem == "" {
-		t.Fatalf("missing public link: %+v, %v", status, err)
-	}
-
-	apply(t, home, spec, files)
-
-	if _, status, err := install.Inspect(t.Context(), home, spec); err != nil || status.Problem != "" {
-		t.Fatalf("after repair: %+v, %v", status, err)
-	}
-}
-
 func TestUnmanagedLink(t *testing.T) {
 	t.Parallel()
 
@@ -113,18 +38,18 @@ func TestUnmanagedLink(t *testing.T) {
 	}
 }
 
-func TestSharedDirectories(t *testing.T) {
+func TestScriptsUpgrade(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	spec := config.Spec{Name: "scripts", Root: ".local", SharedDirs: []string{"bin", "lib"}}
+	spec := catalogSpec(t, "scripts")
 	files := bundle.Files{
 		"bin/tool":  {Data: []byte("first"), Executable: true},
 		"lib/utils": {Data: []byte("helpers")},
 	}
 	apply(t, home, spec, files)
 
-	root := filepath.Join(home, spec.Root)
+	root := filepath.Join(home, ".local")
 	command := filepath.Join(root, "bin/tool")
 	library := filepath.Join(root, "lib/utils")
 	local := filepath.Join(root, "bin/local")
@@ -132,6 +57,8 @@ func TestSharedDirectories(t *testing.T) {
 	if err := os.Symlink("/bin/sh", local); err != nil {
 		t.Fatal(err)
 	}
+
+	checkFile(t, root, "lib/utils", "helpers")
 
 	if info, err := os.Stat(library); err != nil || info.Mode()&0o111 != 0 {
 		t.Fatalf("expected a non-executable library: %v, %v", info, err)
@@ -148,6 +75,8 @@ func TestSharedDirectories(t *testing.T) {
 	delete(files, "lib/utils")
 	files["bin/tool"] = bundle.File{Data: []byte("updated"), Executable: true}
 	apply(t, home, spec, files)
+
+	checkFile(t, root, "bin/tool", "updated")
 
 	if info, err := os.Stat(command); err != nil || info.Mode()&0o100 == 0 {
 		t.Fatalf("expected executable command: %v, %v", info, err)
@@ -207,20 +136,40 @@ func TestConflictAfterInspection(t *testing.T) {
 		t.Fatalf("partial installation: %v", err)
 	}
 
-	data, err := fs.ReadFile(os.DirFS(root), "second")
-	if err != nil || string(data) != "local" {
-		t.Fatalf("user file = %q, %v", data, err)
-	}
+	checkFile(t, root, "second", "local")
 }
 
 func TestInvalidLinks(t *testing.T) {
 	t.Parallel()
 
-	for _, links := range [][]string{nil, {"../escape"}, {".", "guide"}, {"skills", "skills/team"}} {
+	for _, links := range [][]string{{"../escape"}, {".", "guide"}, {"skills", "skills/team"}} {
 		spec := config.Spec{Name: "sample", Links: links}
 		if _, err := install.Open(t.TempDir(), spec); !errors.Is(err, os.ErrInvalid) {
 			t.Fatalf("links %q: expected invalid layout, got %v", links, err)
 		}
+	}
+}
+
+func catalogSpec(t *testing.T, name string) config.Spec {
+	t.Helper()
+
+	for _, spec := range config.Catalog() {
+		if spec.Name == name {
+			return spec
+		}
+	}
+
+	t.Fatalf("missing %s configuration", name)
+
+	return config.Spec{}
+}
+
+func checkFile(t *testing.T, root, name, want string) {
+	t.Helper()
+
+	data, err := fs.ReadFile(os.DirFS(root), name)
+	if err != nil || string(data) != want {
+		t.Fatalf("%s = %q, %v, want %q", name, data, err, want)
 	}
 }
 
@@ -235,6 +184,10 @@ func apply(t *testing.T, home string, spec config.Spec, files bundle.Files) {
 	r, path := artifact(t, home, spec, files)
 	if err := target.Install(t.Context(), r, path); err != nil {
 		t.Fatal(err)
+	}
+
+	if _, status, err := install.Inspect(t.Context(), home, spec); err != nil || status.Problem != "" || status.Receipt != r {
+		t.Fatalf("inspect installed %s: %+v, %v, want receipt %+v", spec.Name, status, err, r)
 	}
 }
 

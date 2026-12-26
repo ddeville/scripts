@@ -4,6 +4,7 @@ package sshmux_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -48,15 +49,16 @@ exit 0
 	err := master.RunStream(ctx, "proxy", func(conn net.Conn) error {
 		buffer := make([]byte, 5)
 		if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "ready" {
-			t.Fatalf("stream greeting %q: %v", buffer, err)
+			t.Errorf("stream greeting %q: %v", buffer, err)
+			return nil
 		}
 
 		if _, err := io.WriteString(conn, "hello\n"); err != nil {
-			t.Fatal(err)
+			return fmt.Errorf("send request: %w", err)
 		}
 
 		if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "hello" {
-			t.Fatalf("stream reply %q: %v", buffer, err)
+			t.Errorf("stream reply %q: %v", buffer, err)
 		}
 
 		return nil
@@ -72,7 +74,7 @@ exit 0
 
 	err = master.RunStream(request, "proxy", func(conn net.Conn) error {
 		if _, err := io.CopyN(io.Discard, conn, 5); err != nil {
-			t.Fatal(err)
+			return fmt.Errorf("read greeting: %w", err)
 		}
 
 		stop()
@@ -105,6 +107,8 @@ case "$*" in *blocked) read -r request ;; esac
 			t.Fatal(err)
 		}
 
+		t.Cleanup(func() { _ = channel.Close() })
+
 		if first, err := channel.Read(); err != nil || first != "ready" {
 			t.Fatalf("initial response = %q, %v", first, err)
 		}
@@ -113,24 +117,21 @@ case "$*" in *blocked) read -r request ;; esac
 			t.Fatalf("complete response = %q, %v", next, err)
 		}
 
+		if command == "truncated" {
+			if reply, err := channel.Next(ctx); reply != "" || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("expected a truncated reply, got %q, %v", reply, err)
+			}
+
+			continue
+		}
+
 		request, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 		reply, err := channel.Next(request)
-		expired := errors.Is(request.Err(), context.DeadlineExceeded)
 
 		stop()
 
-		_ = channel.Close()
-
-		if err == nil || reply != "" || ctx.Err() != nil {
-			t.Fatalf("%s response = %q, %v (outer timeout %v)", command, reply, err, ctx.Err())
-		}
-
-		if command == "truncated" && !errors.Is(err, io.ErrUnexpectedEOF) {
-			t.Fatalf("expected a truncated reply, got %v", err)
-		}
-
-		if command == "blocked" && !expired {
-			t.Fatalf("blocked read failed before cancellation: %v", err)
+		if reply != "" || err == nil || !errors.Is(request.Err(), context.DeadlineExceeded) || ctx.Err() != nil {
+			t.Fatalf("blocked response = %q, %v (request %v, outer timeout %v)", reply, err, request.Err(), ctx.Err())
 		}
 	}
 }

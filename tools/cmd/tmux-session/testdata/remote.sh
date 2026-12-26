@@ -6,18 +6,19 @@
 #   go build -o "$build_dir/tmux-session" ./cmd/tmux-session
 #   bash cmd/tmux-session/testdata/remote.sh "$build_dir/tmux-session"
 
-set -eu -o pipefail
+set -Eeu -o pipefail
+trap 'printf "Remote workspace check failed on line %s while running %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 cli=$1
+ssh=$(command -v ssh)
+sshd=$(command -v sshd)
+zmx=$(command -v zmx)
 root=$(mktemp -d /tmp/tm-test.XXXXXXXX)
 unset TMUX TMUX_PANE TMUX_SSH_AUTH_SOCK SSH_AUTH_SOCK SSH_CONNECTION TM_REMOTE_WORKSPACE ZMX_SESSION ZMX_SESSION_PREFIX
 export HOME="$root/client" TMUX_TMPDIR="$root/client" SHELL=/bin/sh TERM=xterm-256color
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" ZMX_DIR="$root/zmx"
 mkdir -p "$HOME" "$root/bin" "$root/server/.local" "$root/server/project" "$root/server/other"
 ln -s "$root/bin" "$root/server/.local/bin"
-ssh=$(command -v ssh)
-sshd=$(command -v sshd)
-zmx=$(command -v zmx)
 export PATH="$root/bin:$PATH"
 
 cleanup() {
@@ -94,6 +95,20 @@ wait_for() {
   exit 1
 }
 
+expect_failure() {
+  local reason=$1
+  shift
+  if "$@" 2>"$root/err"; then
+    echo "Unexpected success running $*" >&2
+    exit 1
+  fi
+  if ! grep -Fq -- "$reason" "$root/err"; then
+    echo "Expected '$reason' in the output from $*" >&2
+    cat "$root/err" >&2
+    exit 1
+  fi
+}
+
 open() { "$cli" --no-switch --host fixture "$@"; }
 same_panes() { [[ $(panes) == "$original" ]]; }
 signed_out() { grep -q "^$repo .* 1 1 " <<<"$(panes)"; }
@@ -152,8 +167,7 @@ tmux split-window -d -t "$editor" sleep 100
 window=$(tmux display-message -p -t "$editor" '#{window_id}')
 touch "$root/ignore-kill"
 before=$(panes)
-if "$cli" --remote-close "$window" 2>"$root/err"; then exit 1; fi
-grep -q 'still running' "$root/err"
+expect_failure 'still running' "$cli" --remote-close "$window"
 [[ $(panes) == "$before" ]]
 mv "$root/ignore-kill" "$root/allow-kill"
 : >"$root/calls"
@@ -176,8 +190,7 @@ SSH_AUTH_SOCK="$root/a new agent" open project
 
 # A fresh SSH channel without a working zmx client must fail.
 touch "$root/fail"
-if open other 2>"$root/err"; then exit 1; fi
-grep -q 'zmx did not attach' "$root/err"
+expect_failure 'zmx did not attach' open other
 mv "$root/fail" "$root/disabled"
 
 # An idle master may expire while only failed panes remain. Both close and
@@ -214,8 +227,7 @@ grep -q '^Reusing tmux session: r/other-2$' "$root/result"
 
 # The new workspace must keep its management channel open during pane startup.
 configure host 1 empty
-if open --bare -n scratch project 2>"$root/err"; then exit 1; fi
-grep -q 'MaxSessions' "$root/err"
+expect_failure 'MaxSessions' open --bare -n scratch project
 
 # With two slots a shell fits, and reopening reuses that terminal.
 configure host 2 empty

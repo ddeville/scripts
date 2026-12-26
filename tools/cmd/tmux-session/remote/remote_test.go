@@ -66,7 +66,7 @@ func TestPlanAfterRemoteRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if !slices.Equal(got.start, tc.want) || !slices.Equal(got.ended, []tmux.Attachment{p}) {
+		if got.rebuild != (tc.mode != reconnectOnly) || !slices.Equal(got.start, tc.want) || !slices.Equal(got.ended, []tmux.Attachment{p}) {
 			t.Fatalf("mode=%d plan=%+v", tc.mode, got)
 		}
 	}
@@ -102,6 +102,7 @@ func TestReopenSelectsTheSessionEvenAfterRename(t *testing.T) {
 		{ID: "$1", Name: "renamed", Remote: `{"host":"dev","path":"/work/api","name":"api","request":"./api","connection":"a"}`},
 		{ID: "$2", Remote: `{"host":"dev","path":"/work/api","name":"scratch","request":"./api","connection":"b"}`},
 		{ID: "$3", Remote: `{"host":"dev","path":"/other/api","name":"api","request":"./other/api","connection":"c"}`},
+		{ID: "$4", Remote: `{"host":"other","path":"/work/api","name":"api","request":"./api","connection":"d"}`},
 	}
 
 	for _, tc := range []struct{ dir, name, connection string }{
@@ -129,6 +130,8 @@ func TestRecoveryOnlyRetriesSSHFailuresOnThisConnection(t *testing.T) {
 		"%4": {ID: "%4", Host: "dev", Connection: "b", Terminal: terminal, Dead: true, ExitStatus: "255"},
 		"%5": {ID: "%5", Host: "dev", Connection: "a", Dead: true, ExitStatus: "255"},
 		"%6": {ID: "%6", Host: "dev", Connection: "a", Terminal: terminal, Dead: true, ExitStatus: "255", NeedsSignIn: true},
+		"%7": {ID: "%7", Host: "dev", Connection: "a", Terminal: terminal, Dead: true, ExitStatus: "255", Ended: true},
+		"%8": {ID: "%8", Host: "other", Connection: "a", Terminal: terminal, Dead: true, ExitStatus: "255"},
 	}
 
 	s := remoteSession{Host: "dev", Connection: "a"}
@@ -138,8 +141,8 @@ func TestRecoveryOnlyRetriesSSHFailuresOnThisConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(got.start) != 1 || got.start[0].pane != panes["%1"] {
-		t.Fatalf("retry = %v", got.start)
+	if len(got.start) != 1 || got.start[0].pane != panes["%1"] || got.live || len(got.ended) != 0 {
+		t.Fatalf("expected only %%1 to be retried, got %+v", got)
 	}
 }
 

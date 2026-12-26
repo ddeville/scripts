@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,10 +79,19 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 
 	const id = "12345678-1234-1234-1234-123450000000"
 
+	var connected atomic.Bool
+
 	stream := make(chan *websocket.Conn, 1)
 	server := http.Server{
 		ReadHeaderTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if connected.Swap(true) {
+				t.Error("monitor opened a second Codex connection")
+				http.Error(w, "already connected", http.StatusConflict)
+
+				return
+			}
+
 			conn, err := websocket.Accept(w, r, nil)
 			if err != nil {
 				t.Error(err)
@@ -117,10 +127,17 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 		var req struct {
 			ID     int
 			Method string
+			Params struct {
+				ThreadID string `json:"threadId"`
+			}
 		}
 
 		if err := wsjson.Read(ctx, conn, &req); err != nil || req.Method != method {
 			t.Fatalf("expected %s, got %v, %v", method, req, err)
+		}
+
+		if (method == "thread/read" || method == "thread/turns/list") && req.Params.ThreadID != id {
+			t.Fatalf("%s requested thread %q, want %q", method, req.Params.ThreadID, id)
 		}
 
 		if result != nil {
@@ -134,6 +151,7 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 	reply("initialized", nil)
 
 	readThread := func(state string) {
+		t.Helper()
 		reply("thread/read", map[string]any{"thread": map[string]any{"id": id, "status": map[string]string{"type": state}}})
 	}
 

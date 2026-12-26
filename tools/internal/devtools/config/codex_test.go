@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -29,15 +30,28 @@ terminal_title = ["thread-id"]
 `)},
 	}
 
-	for _, spec := range config.Catalog() {
-		if spec.Name == "codex" {
-			return spec, files
-		}
+	return catalogSpec(t, "codex"), files
+}
+
+func TestCodexBundleExcludesLocalState(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	spec, files := codexFixture(t)
+
+	clean, err := spec.Bundle(t.Context(), home, files, io.Discard)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	t.Fatal("missing codex configuration")
+	files["auth.json"] = bundle.File{Data: []byte("local")}
+	files["config.toml"] = bundle.File{Data: []byte("local")}
+	files["skills/personal-local/SKILL.md"] = bundle.File{Data: []byte("local")}
 
-	return config.Spec{}, nil
+	got, err := spec.Bundle(t.Context(), home, files, io.Discard)
+	if err != nil || got != clean {
+		t.Fatalf("local files changed the outgoing bundle: got %+v, %v, want %+v", got, err, clean)
+	}
 }
 
 func TestCodexSettings(t *testing.T) {
@@ -47,8 +61,8 @@ func TestCodexSettings(t *testing.T) {
 	spec, files := codexFixture(t)
 	apply(t, home, spec, files)
 
-	root := os.DirFS(filepath.Join(home, ".codex"))
-	local := filepath.Join(home, ".codex/config.toml")
+	root := filepath.Join(home, ".codex")
+	local := filepath.Join(root, "config.toml")
 
 	if info, err := os.Lstat(local); err != nil || info.Mode() != 0o600 {
 		t.Fatalf("expected private regular config file, got %v, %v", info, err)
@@ -70,13 +84,11 @@ trust_level = "trusted"
 		t.Fatalf("expected drift, got %+v, %v", status, err)
 	}
 
-	if data, err := fs.ReadFile(root, "config.toml"); err != nil || string(data) != edits {
-		t.Fatalf("inspection modified settings: %q, %v", data, err)
-	}
+	checkFile(t, root, "config.toml", edits)
 
 	apply(t, home, spec, files)
 
-	data, err := fs.ReadFile(root, "config.toml")
+	data, err := fs.ReadFile(os.DirFS(root), "config.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,44 +106,60 @@ trust_level = "trusted"
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("merged config = %#v, want %#v", got, want)
 	}
-
-	if _, status, err := install.Inspect(t.Context(), home, spec); err != nil || status.Problem != "" {
-		t.Fatalf("after repair: %+v, %v", status, err)
-	}
 }
 
-func TestCodexWorkSkills(t *testing.T) {
+func TestCodexUpgradePreservesLocalState(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
 	spec, files := codexFixture(t)
-	work := filepath.Join(home, ".codex/skills/openai")
+	root := filepath.Join(home, ".codex")
+	guide := filepath.Join(root, "AGENTS.md")
+	work := filepath.Join(root, "skills/openai")
 
 	const skill = "skills/openai/example/SKILL.md"
 
 	files[skill] = bundle.File{Data: []byte("work")}
 	apply(t, home, spec, files)
+	checkFile(t, root, skill, "work")
 
-	if data, err := fs.ReadFile(os.DirFS(work), "example/SKILL.md"); err != nil || string(data) != "work" {
-		t.Fatalf("work skill = %q, %v", data, err)
+	original, err := os.Lstat(guide)
+	if err != nil {
+		t.Fatal(err)
 	}
 
+	if err := os.WriteFile(filepath.Join(root, "auth.json"), []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Updating without the work overlay should withdraw only its managed link.
 	delete(files, skill)
+	files["AGENTS.md"] = bundle.File{Data: []byte("updated")}
+	files["skills/personal/example/SKILL.md"] = bundle.File{Data: []byte("updated skill")}
 	apply(t, home, spec, files)
 
 	if _, err := os.Lstat(work); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected the managed link to be removed: %v", err)
+		t.Fatalf("work skills link remains: %v", err)
 	}
+
+	if updated, err := os.Lstat(guide); err != nil || !os.SameFile(original, updated) {
+		t.Fatalf("update replaced the public link: %v", err)
+	}
+
+	checkFile(t, root, "AGENTS.md", "updated")
+	checkFile(t, root, "skills/personal/example/SKILL.md", "updated skill")
+	checkFile(t, root, "auth.json", "local")
 
 	if err := os.Mkdir(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	apply(t, home, spec, files)
-
-	if info, err := os.Lstat(work); err != nil || !info.IsDir() {
-		t.Fatalf("unmanaged skills directory changed: %v, %v", info, err)
+	if err := os.WriteFile(filepath.Join(work, "local"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
 	}
+
+	apply(t, home, spec, files)
+	checkFile(t, work, "local", "keep")
 }
 
 func TestCodexInvalidSettings(t *testing.T) {
@@ -154,14 +182,12 @@ func TestCodexInvalidSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := target.Install(t.Context(), r, path); err == nil || strings.Contains(err.Error(), "local_setting") {
+	err = target.Install(t.Context(), r, path)
+	if err == nil || !strings.Contains(err.Error(), "invalid local TOML") || strings.Contains(err.Error(), "local_setting") {
 		t.Fatalf("expected a parse error without config contents, got %v", err)
 	}
 
-	root := os.DirFS(filepath.Join(home, ".codex"))
-	for name, want := range map[string]string{"AGENTS.md": "instructions", "config.toml": invalid} {
-		if data, err := fs.ReadFile(root, name); err != nil || string(data) != want {
-			t.Fatalf("%s = %q, %v", name, data, err)
-		}
-	}
+	root := filepath.Join(home, ".codex")
+	checkFile(t, root, "AGENTS.md", "instructions")
+	checkFile(t, root, "config.toml", invalid)
 }

@@ -1,40 +1,51 @@
+//nolint:paralleltest // The fixtures isolate Git through process environment variables.
 package stow_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 	"github.com/ddeville/scripts/tools/internal/devtools/config/stow"
+	"github.com/ddeville/scripts/tools/internal/testgit"
 )
 
-func TestCollect(t *testing.T) {
-	t.Parallel()
-
+func TestCollectTrackedStowFiles(t *testing.T) {
 	home := testHome(t)
 	write(t, home, ".config/sample/settings", "local")
 	write(t, home, "scripts/config/common/.config/sample/settings", "common")
 	write(t, home, "scripts/config/common/.config/sample/ignored", "private")
 	write(t, home, "scripts/config/common/.stow-local-ignore", "^/\\.config/sample/ignored$\n")
 	write(t, home, "scripts/config/linux/.config/sample/conf.d/linux", "linux")
-	write(t, home, "scripts/config/linux/.other/settings", "other")
-	write(t, home, "scripts/config/linux/.config/unselected/settings", "unused")
+	write(t, home, "scripts/config/linux/.local/share/desktop", "desktop")
 	write(t, home, "scripts-openai/config/.config/sample/extra", "work")
+	write(t, home, "scripts/bin/common/.local/bin/helper", "script")
+	write(t, home, "scripts/bin/linux/.local/bin/linux", "linux")
+	write(t, home, "scripts-openai/bin/.local/lib/library", "work")
 
-	if err := os.Symlink("../../scripts-openai/config", filepath.Join(home, "scripts/config/openai")); err != nil {
+	if err := os.Chmod(filepath.Join(home, "scripts/bin/common/.local/bin/helper"), 0o700); err != nil { // #nosec G302 -- Executable test fixture.
 		t.Fatal(err)
+	}
+
+	for _, tree := range []string{"bin", "config"} {
+		if err := os.Symlink("../../scripts-openai/"+tree, filepath.Join(home, "scripts", tree, "openai")); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := os.Symlink("../../../../../.config/sample/settings", filepath.Join(home, "scripts/config/common/.config/sample/link")); err != nil {
 		t.Fatal(err)
 	}
 
-	track(t, filepath.Join(home, "scripts"))
-	track(t, filepath.Join(home, "scripts-openai"))
+	for _, dir := range []string{"scripts", "scripts-openai"} {
+		repo := filepath.Join(home, dir)
+		testgit.Run(t, repo, "init", "-q", "--template=")
+		testgit.Run(t, repo, "add", "-f", ".")
+	}
 
 	write(t, home, "scripts/config/common/.config/sample/settings", "edited")
 	write(t, home, "scripts-openai/config/.config/sample/state", "untracked")
@@ -42,25 +53,50 @@ func TestCollect(t *testing.T) {
 	write(t, home, "scripts-openai/config/.config/sample/ignored", "untracked")
 
 	sample := stow.Source{Tree: "config", Root: ".config/sample"}
-	other := stow.Source{Tree: "config", Root: ".other"}
+	desktop := stow.Source{Tree: "config", Root: ".local"}
+	scripts := stow.Source{Tree: "bin", Root: ".local"}
 
-	got, err := stow.Collect(t.Context(), home, []stow.Source{sample, other})
+	got, err := stow.Collect(t.Context(), home, []stow.Source{sample, desktop, scripts})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	want := map[stow.Source]bundle.Files{
-		sample: {"settings": {Data: []byte("edited")}, "conf.d/linux": {Data: []byte("linux")}, "extra": {Data: []byte("work")}},
-		other:  {"settings": {Data: []byte("other")}},
+		sample: {
+			"settings":     {Data: []byte("edited")},
+			"conf.d/linux": {Data: []byte("linux")},
+			"extra":        {Data: []byte("work")},
+		},
+		desktop: {"share/desktop": {Data: []byte("desktop")}},
+		scripts: {
+			"bin/helper":  {Data: []byte("script"), Executable: true},
+			"bin/linux":   {Data: []byte("linux")},
+			"lib/library": {Data: []byte("work")},
+		},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("collected %v, want %v", got, want)
+
+	for source, files := range got {
+		for path, file := range files {
+			expected, ok := want[source][path]
+			if !ok {
+				t.Errorf("unexpected file %s/%s/%s", source.Tree, source.Root, path)
+			} else if !bytes.Equal(file.Data, expected.Data) || file.Executable != expected.Executable {
+				t.Errorf("%s/%s/%s = %q (executable %t), want %q (executable %t)",
+					source.Tree, source.Root, path, file.Data, file.Executable, expected.Data, expected.Executable)
+			}
+		}
+	}
+
+	for source, files := range want {
+		for path := range files {
+			if _, ok := got[source][path]; !ok {
+				t.Errorf("missing file %s/%s/%s", source.Tree, source.Root, path)
+			}
+		}
 	}
 }
 
 func TestCollectReportsConflicts(t *testing.T) {
-	t.Parallel()
-
 	home := testHome(t)
 	write(t, home, "scripts/config/common/.config/sample/settings", "common")
 	write(t, home, "scripts/config/linux/.config/sample/settings", "linux")
@@ -71,54 +107,14 @@ func TestCollectReportsConflicts(t *testing.T) {
 	}
 }
 
-func TestCollectSeparateTrees(t *testing.T) {
-	t.Parallel()
-
-	home := testHome(t)
-	write(t, home, "scripts/config/linux/.local/share/desktop", "desktop")
-	write(t, home, "scripts/config/common/.other", "unused")
-	write(t, home, "scripts/bin/common/.local/bin/helper", "script")
-	write(t, home, "scripts/bin/linux/.local/bin/linux", "linux")
-	write(t, home, "scripts-openai/bin/.local/lib/library", "work")
-
-	if err := os.Chmod(filepath.Join(home, "scripts/bin/common/.local/bin/helper"), 0o700); err != nil { // #nosec G302 -- Executable test fixture.
-		t.Fatal(err)
-	}
-
-	if err := os.Symlink("../../scripts-openai/bin", filepath.Join(home, "scripts/bin/openai")); err != nil {
-		t.Fatal(err)
-	}
-
-	track(t, filepath.Join(home, "scripts"))
-	track(t, filepath.Join(home, "scripts-openai"))
-
-	config := stow.Source{Tree: "config", Root: ".local"}
-	scripts := stow.Source{Tree: "bin", Root: ".local"}
-
-	got, err := stow.Collect(t.Context(), home, []stow.Source{config, scripts})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	want := map[stow.Source]bundle.Files{
-		config: {"share/desktop": {Data: []byte("desktop")}},
-		scripts: {
-			"bin/helper":  {Data: []byte("script"), Executable: true},
-			"bin/linux":   {Data: []byte("linux")},
-			"lib/library": {Data: []byte("work")},
-		},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("collected %v, want %v", got, want)
-	}
-}
-
 func testHome(t *testing.T) string {
 	t.Helper()
 
 	if _, err := exec.LookPath("stow"); err != nil {
 		t.Skip("requires GNU Stow")
 	}
+
+	testgit.Isolate(t)
 
 	return t.TempDir()
 }
@@ -133,20 +129,5 @@ func write(t *testing.T, home, path, contents string) {
 
 	if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func track(t *testing.T, repo string) {
-	t.Helper()
-
-	for _, cmd := range []*exec.Cmd{
-		exec.CommandContext(t.Context(), "git", "init", "-q"),
-		exec.CommandContext(t.Context(), "git", "add", "-f", "."),
-	} {
-		cmd.Dir = repo
-
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v: %s", cmd, err, out)
-		}
 	}
 }

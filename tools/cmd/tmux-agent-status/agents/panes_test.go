@@ -2,6 +2,7 @@
 package agents
 
 import (
+	"maps"
 	"reflect"
 	"testing"
 
@@ -60,7 +61,19 @@ func TestManagedPanesMatchOnlyTheirOwnDaemon(t *testing.T) {
 		t.Fatalf("pane matches = %v, want %v", got, want)
 	}
 
-	if servers := sources(panes); len(servers) != 3 {
-		t.Fatalf("expected one query per destination plus local, got %v", servers)
+	// Different workspaces on the same host must share a single query.
+	queries := make(map[string]source)
+
+	for server, group := range sources(panes) {
+		for _, pane := range group {
+			queries[pane.ID] = server
+		}
+	}
+
+	shared := source{host: host, connection: "first"}
+
+	wantQueries := map[string]source{"%1": {}, "%2": shared, "%3": {host: "box", connection: "second"}, "%7": shared}
+	if !maps.Equal(queries, wantQueries) {
+		t.Fatalf("queries by pane = %v, want %v", queries, wantQueries)
 	}
 }

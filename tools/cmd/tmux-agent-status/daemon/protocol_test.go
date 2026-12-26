@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -39,10 +40,10 @@ func TestSnapshotKeepsSessionWithAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := received.Snapshot.decode()
-	if !reflect.DeepEqual(got.Agents, []agents.Agent{original.Agents[1], original.Agents[0]}) ||
-		!got.At.Equal(original.At) || !got.Pending || got.Err != nil || !reflect.DeepEqual(got.Connection, original.Connection) {
-		t.Fatalf("unexpected snapshot after reordering: %+v", got)
+	slices.Reverse(original.Agents)
+
+	if got := received.Snapshot.decode(); !reflect.DeepEqual(got, original) {
+		t.Fatalf("snapshot after reordering = %+v, want %+v", got, original)
 	}
 
 	received.Snapshot.Agents[1].Session = nil
@@ -83,44 +84,58 @@ func TestRoundTripKeepsLocalAndRemoteDetailsSeparate(t *testing.T) {
 
 	// Both daemons can have a thread with the same ID.
 	for _, id := range []string{"box#id", "id"} {
-		client, server := net.Pipe()
-		if err := client.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
-
-		go func() {
+		synctest.Test(t, func(t *testing.T) {
+			client, server := net.Pipe()
 			defer func() { _ = server.Close() }()
+
+			var (
+				got response
+				err error
+			)
+
+			go func() {
+				defer func() { _ = client.Close() }()
+
+				got, err = roundTrip(client, hello{Version: "current"}, request{Detail: "box#id"})
+			}()
 
 			in, out := json.NewDecoder(server), json.NewEncoder(server)
 
-			detail := &agents.Details{ID: id}
-			for _, reply := range []any{hello{Version: "current"}, response{Detail: detail}} {
-				if err := in.Decode(new(json.RawMessage)); err != nil {
-					return
-				}
-
-				if err := out.Encode(reply); err != nil {
-					return
-				}
+			var greeting hello
+			if err := in.Decode(&greeting); err != nil {
+				t.Fatal(err)
 			}
-		}()
 
-		req := request{Detail: "box#id"}
-		got, err := roundTrip(client, hello{Version: "current"}, req)
-		_ = client.Close()
-
-		if id == req.Detail {
-			if err != nil || got.Detail == nil || got.Detail.ID != id {
-				t.Fatalf("matching remote detail = %+v, %v", got, err)
+			if err := out.Encode(greeting); err != nil {
+				t.Fatal(err)
 			}
-		} else if !errors.Is(err, errMonitor) {
-			t.Fatalf("expected rejection of local detail, got %+v, %v", got, err)
-		}
+
+			var req request
+			if err := in.Decode(&req); err != nil || req.Detail != "box#id" {
+				t.Fatalf("remote detail request = %+v, %v", req, err)
+			}
+
+			if err := out.Encode(response{Detail: &agents.Details{ID: id}}); err != nil {
+				t.Fatal(err)
+			}
+
+			synctest.Wait()
+
+			if id == "box#id" {
+				if err != nil || got.Detail == nil || got.Detail.ID != id {
+					t.Fatalf("matching remote detail = %+v, %v", got, err)
+				}
+			} else if !errors.Is(err, errMonitor) {
+				t.Fatalf("expected rejection of local detail, got %+v, %v", got, err)
+			}
+		})
 	}
 }
 
-func TestUpgradeWaitsForShutdown(t *testing.T) {
-	t.Parallel()
+func TestUpgradeWaitsForShutdown(t *testing.T) { //nolint:paralleltest // Uses the same first-attempt flag as the watcher test.
+	t.Cleanup(func() { attempted.Store(false) })
+
+	first := clientHello()
 
 	synctest.Test(t, func(t *testing.T) {
 		client, server := net.Pipe()
@@ -138,11 +153,16 @@ func TestUpgradeWaitsForShutdown(t *testing.T) {
 		result := make(chan error, 1)
 
 		go func() {
-			_, err := roundTrip(client, hello{Version: "new", Replace: true}, request{Snapshot: &snapshotRequest{Partial: true}})
+			_, err := roundTrip(client, first, request{Snapshot: &snapshotRequest{Partial: true}})
 			result <- err
 		}()
 
-		<-stopping
+		select {
+		case <-stopping:
+		case err := <-result:
+			t.Fatalf("first client did not request daemon shutdown: %v", err)
+		}
+
 		synctest.Wait()
 
 		select {
