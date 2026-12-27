@@ -179,7 +179,7 @@ func (m *Model) filtered(filter int) []agentdata.Agent {
 		case filterAttention:
 			match = a.NeedsAttention
 		case filterWorking:
-			match = a.State == "working"
+			match = a.State == "working" || a.State == "question"
 		case filterUnread:
 			match = a.State == "ready"
 		case filterIdle:

@@ -1,7 +1,9 @@
 package agents_test
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -9,6 +11,32 @@ import (
 	agentui "github.com/ddeville/scripts/tools/cmd/tmux-agent-status/ui/agents"
 	"github.com/ddeville/scripts/tools/internal/tui"
 )
+
+func TestWorkingQuestionFilters(t *testing.T) {
+	t.Parallel()
+
+	m := agentui.New("", &tui.Tasks{})
+	m.SetSize(100, 24)
+	m.Update(t.Context(), agents.Snapshot{
+		At: time.Now(), Counts: map[string]int{"question": 1},
+		Agents: []agents.Agent{
+			{ID: "idle", State: "idle"},
+			{ID: "asking", State: "question", NeedsAttention: true},
+		},
+	})
+
+	if got := m.Summary(); !strings.Contains(got, "Working · Reply 1") {
+		t.Fatalf("summary = %q", got)
+	}
+
+	for _, filter := range []string{"Needs you", "Working"} {
+		m.Update(t.Context(), tea.KeyPressMsg{Code: tea.KeyTab})
+
+		if m.Panel.List.Len() != 1 || m.Panel.List.SelectedID() != "asking" {
+			t.Fatalf("%s should show only the agent with a question", filter)
+		}
+	}
+}
 
 func TestOriginMissingFromCachedSnapshot(t *testing.T) {
 	t.Parallel()

@@ -101,7 +101,7 @@ func (m *Model) agentSummary(path string) []tui.TextSpan {
 		state := "unknown"
 
 		switch a.State {
-		case "approval", "input":
+		case "approval", "input", "question":
 			state = "needs you"
 		case "error", "ready", "working", "idle":
 			state = a.State

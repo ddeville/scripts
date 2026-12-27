@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -26,12 +27,13 @@ func (e *RPCError) Error() string { return e.Message }
 
 // Client sends sequential requests over an app-server connection.
 type Client struct {
-	conn    *websocket.Conn
-	id      int
-	replies chan response
-	changed chan struct{}
-	done    chan struct{}
-	readErr error
+	conn      *websocket.Conn
+	id        int
+	replies   chan response
+	changed   chan struct{}
+	done      chan struct{}
+	readErr   error
+	questions map[string]*questionScan
 }
 
 type response struct {
@@ -88,6 +90,7 @@ func ConnectStream(ctx context.Context, stream net.Conn) (*Client, error) {
 	client := &Client{
 		conn: conn, replies: make(chan response, 1),
 		changed: make(chan struct{}, 1), done: make(chan struct{}),
+		questions: make(map[string]*questionScan),
 	}
 
 	go client.receive(ctx)
@@ -216,9 +219,13 @@ func (c *Client) LoadedIDs(ctx context.Context) ([]string, error) {
 
 		cursor = page.NextCursor
 		if cursor == nil || *cursor == "" {
-			return ids, nil
+			break
 		}
 	}
+
+	maps.DeleteFunc(c.questions, func(id string, _ *questionScan) bool { return !seen[id] })
+
+	return ids, nil
 }
 
 // Thread contains the metadata used to describe an agent.
@@ -234,19 +241,26 @@ type Thread struct {
 
 // ReadResult includes thread metadata and unread state.
 type ReadResult struct {
-	Thread    Thread
-	ReadState *struct {
+	PendingQuestions bool `json:"-"`
+	Thread           Thread
+	ReadState        *struct {
 		FirstUnread *struct{ Type string }
 	}
 }
 
-// ReadThread reads metadata without loading the full conversation history.
+// ReadThread reads metadata and checks running turns for unanswered questions.
 func (c *Client) ReadThread(ctx context.Context, id string) (ReadResult, error) {
 	var result ReadResult
 
 	err := c.call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &result)
 	if err == nil && result.Thread.ID != id {
 		return ReadResult{}, fmt.Errorf("%w: Codex returned a different thread", os.ErrInvalid)
+	}
+
+	if status := result.Thread.Status; err == nil && status.Type == "active" && len(status.ActiveFlags) == 0 {
+		result.PendingQuestions = c.hasPendingQuestions(ctx, id)
+	} else {
+		delete(c.questions, id)
 	}
 
 	return result, err

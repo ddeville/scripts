@@ -17,9 +17,10 @@ Scope {
     readonly property var terminals: ToplevelManager.toplevels.values.filter(window => window.appId === "com.mitchellh.ghostty") // qmllint disable missing-property
     readonly property bool busy: action.running
     readonly property int attention: counts.attention ?? 0
-    readonly property string indicatorState: !available ? "unavailable" : ["approval", "input", "error", "ready", "working"].find(state => (counts[state] ?? 0) > 0) || "idle"
-    readonly property string summary: !available ? statusError : attention > 0 ? attention + " need your attention" : (counts.working ?? 0) > 0 ? counts.working + " working" : agentModel.count > 0 ? "All agents are idle" : "No agents running in tmux"
-    readonly property string tooltip: "Agents · " + summary + (available && agentModel.count > 0 ? "\n" + agentModel.count + " agents · " + (counts.working ?? 0) + " working · " + (counts.ready ?? 0) + " unread" : "")
+    readonly property int working: (counts.working ?? 0) + (counts.question ?? 0)
+    readonly property string indicatorState: !available ? "unavailable" : ["approval", "input", "question", "error", "ready", "working"].find(state => (counts[state] ?? 0) > 0) || "idle"
+    readonly property string summary: !available ? statusError : attention > 0 ? attention + " need your attention" : working > 0 ? working + " working" : agentModel.count > 0 ? "All agents are idle" : "No agents running in tmux"
+    readonly property string tooltip: "Agents · " + summary + (available && agentModel.count > 0 ? "\n" + agentModel.count + " agents · " + working + " working · " + (counts.ready ?? 0) + " unread" : "")
 
     signal agentOpened
 
@@ -27,6 +28,7 @@ Scope {
         return ({
                 approval: "Approve",
                 input: "Reply",
+                question: "Working · Reply",
                 error: "Check error",
                 ready: "Read result",
                 working: "Working",
@@ -38,6 +40,7 @@ Scope {
         switch (state) {
         case "approval":
         case "input":
+        case "question":
             return Theme.alert;
         case "error":
             return "#d485ad";
