@@ -24,7 +24,7 @@ status_line = [
   "model-with-reasoning",
   "context-used",
   "current-dir",
-  "git-branch",
+  "task-progress",
   "codex-version",
   "run-state",
 ]
