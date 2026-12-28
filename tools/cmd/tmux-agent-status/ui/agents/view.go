@@ -20,6 +20,8 @@ func stateStyle(state string) (lipgloss.Style, string, string) {
 		return tui.Yellow, "Approve", "Waiting for approval. Open the agent to approve or reject."
 	case "input":
 		return tui.Yellow, "Reply", "Waiting for your answer. Open the agent to reply."
+	case "question":
+		return tui.Yellow, "Working · Reply", "The agent is still working and has a question. Open the agent to reply."
 	case "error":
 		return tui.Red, "Check error", "The agent reported an error. Open it to investigate."
 	case "ready":
@@ -49,7 +51,7 @@ func (m *Model) Summary() string {
 
 	var parts []string
 
-	for _, state := range []string{"approval", "input", "error", "ready"} {
+	for _, state := range []string{"approval", "input", "question", "error", "ready"} {
 		if count := m.data.Counts[state]; count > 0 {
 			style, label, _ := stateStyle(state)
 			parts = append(parts, style.Render(fmt.Sprintf("%s %d", label, count)))

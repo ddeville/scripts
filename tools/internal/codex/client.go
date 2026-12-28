@@ -26,12 +26,13 @@ func (e *RPCError) Error() string { return e.Message }
 
 // Client sends sequential requests over an app-server connection.
 type Client struct {
-	conn    *websocket.Conn
-	id      int
-	replies chan response
-	changed chan struct{}
-	done    chan struct{}
-	readErr error
+	conn      *websocket.Conn
+	id        int
+	replies   chan response
+	changed   chan struct{}
+	done      chan struct{}
+	readErr   error
+	questions questionTracker
 }
 
 type response struct {
@@ -89,6 +90,7 @@ func ConnectStream(ctx context.Context, stream net.Conn) (*Client, error) {
 		conn: conn, replies: make(chan response, 1),
 		changed: make(chan struct{}, 1), done: make(chan struct{}),
 	}
+	client.questions = newQuestionTracker(client.call)
 
 	go client.receive(ctx)
 
@@ -216,9 +218,13 @@ func (c *Client) LoadedIDs(ctx context.Context) ([]string, error) {
 
 		cursor = page.NextCursor
 		if cursor == nil || *cursor == "" {
-			return ids, nil
+			break
 		}
 	}
+
+	c.questions.retain(seen)
+
+	return ids, nil
 }
 
 // Thread contains the metadata used to describe an agent.
@@ -232,24 +238,32 @@ type Thread struct {
 	}
 }
 
-// ReadResult includes thread metadata and unread state.
+// ReadResult includes thread metadata, unread state and any detected async questions.
 type ReadResult struct {
-	Thread    Thread
-	ReadState *struct {
+	PendingQuestions bool `json:"-"`
+	Thread           Thread
+	ReadState        *struct {
 		FirstUnread *struct{ Type string }
 	}
 }
 
-// ReadThread reads metadata without loading the full conversation history.
+// ReadThread reads metadata and checks running turns for unanswered questions.
 func (c *Client) ReadThread(ctx context.Context, id string) (ReadResult, error) {
 	var result ReadResult
 
 	err := c.call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &result)
-	if err == nil && result.Thread.ID != id {
+	if err != nil {
+		c.questions.forget(id)
+		return result, err
+	}
+
+	if result.Thread.ID != id {
 		return ReadResult{}, fmt.Errorf("%w: Codex returned a different thread", os.ErrInvalid)
 	}
 
-	return result, err
+	result.PendingQuestions = c.questions.hasPending(ctx, result.Thread)
+
+	return result, nil
 }
 
 // History contains the latest turn and its most recent items.

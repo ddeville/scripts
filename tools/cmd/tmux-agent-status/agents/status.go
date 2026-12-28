@@ -18,7 +18,7 @@ import (
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
-var states = []string{"approval", "input", "error", "ready", "working", "idle", "unknown"}
+var states = []string{"approval", "input", "question", "error", "ready", "working", "idle", "unknown"}
 
 // Type identifies the program running an agent.
 type Type string
@@ -98,6 +98,8 @@ func classify(result codex.ReadResult) string {
 			return "input"
 		case len(flags) != 0:
 			return "unknown"
+		case result.PendingQuestions:
+			return "question"
 		default:
 			return "working"
 		}

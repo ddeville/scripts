@@ -3,6 +3,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -57,10 +58,8 @@ func TestIndependentSources(t *testing.T) {
 	}
 }
 
-func TestMonitorReusesCodexStream(t *testing.T) {
-	// Keep the Unix socket path short even on macOS.
-	t.Chdir(t.TempDir())
-	t.Setenv("CODEX_HOME", ".")
+func codexStream(t *testing.T) <-chan *websocket.Conn {
+	t.Helper()
 
 	const dir = "app-server-control"
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -73,11 +72,6 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-
-	const id = "12345678-1234-1234-1234-123450000000"
 
 	var connected atomic.Bool
 
@@ -104,7 +98,22 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 
 	go func() { _ = server.Serve(listener) }()
 
-	defer func() { _ = server.Close() }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	return stream
+}
+
+func TestMonitorReusesCodexStream(t *testing.T) {
+	const id = "12345678-1234-1234-1234-123450000000"
+
+	// Keep the Unix socket path short even on macOS.
+	t.Chdir(t.TempDir())
+	t.Setenv("CODEX_HOME", ".")
+
+	stream := codexStream(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
 
 	m := NewMonitor()
 
@@ -121,7 +130,7 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 		defer func() { _ = conn.CloseNow() }()
 	}
 
-	reply := func(method string, result any) {
+	reply := func(method string, result any) any {
 		t.Helper()
 
 		var req struct {
@@ -129,6 +138,7 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 			Method string
 			Params struct {
 				ThreadID string `json:"threadId"`
+				Cursor   any    `json:"cursor"`
 			}
 		}
 
@@ -136,7 +146,7 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 			t.Fatalf("expected %s, got %v, %v", method, req, err)
 		}
 
-		if (method == "thread/read" || method == "thread/turns/list") && req.Params.ThreadID != id {
+		if (method == "thread/read" || method == "thread/turns/list" || method == "thread/items/list") && req.Params.ThreadID != id {
 			t.Fatalf("%s requested thread %q, want %q", method, req.Params.ThreadID, id)
 		}
 
@@ -145,6 +155,8 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+
+		return req.Params.Cursor
 	}
 
 	reply("initialize", struct{}{})
@@ -155,13 +167,22 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 		reply("thread/read", map[string]any{"thread": map[string]any{"id": id, "status": map[string]string{"type": state}}})
 	}
 
+	var after time.Time
+
+	checkStatus := func(state string, attention int) {
+		t.Helper()
+
+		next, err := m.Next(ctx, after, false)
+		if err != nil || next.Counts[state] != 1 || next.Counts["attention"] != attention {
+			t.Fatalf("want %s with attention=%d, got %v, %v", state, attention, next.Counts, err)
+		}
+
+		after = next.At
+	}
+
 	reply("thread/loaded/list", map[string]any{"data": []string{id}})
 	readThread("idle")
-
-	first, err := m.Next(ctx, time.Time{}, false)
-	if err != nil || first.Counts["idle"] != 1 {
-		t.Fatalf("initial status = %+v, %v", first, err)
-	}
+	checkStatus("idle", 0)
 
 	details := make(chan detailResult, 1)
 
@@ -172,23 +193,62 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 
 	readThread("idle")
 
-	if err := wsjson.Write(ctx, conn, map[string]string{"method": "thread/status/changed"}); err != nil {
-		t.Fatal(err)
+	notify := func() {
+		t.Helper()
+
+		if err := wsjson.Write(ctx, conn, map[string]string{"method": "thread/status/changed"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
+	notify()
 	reply("thread/turns/list", struct{}{})
 
 	if got := <-details; got.err != nil || got.data.ID != id {
 		t.Fatalf("details = %+v", got)
 	}
 
-	reply("thread/loaded/list", map[string]any{"data": []string{id}})
-	readThread("active")
-
-	next, err := m.Next(ctx, first.At, false)
-	if err != nil || next.Counts["working"] != 1 {
-		t.Fatalf("after status notification = %+v, %v", next, err)
+	readActive := func(turn string) {
+		t.Helper()
+		reply("thread/loaded/list", map[string]any{"data": []string{id}})
+		readThread("active")
+		reply("thread/turns/list", map[string]any{"data": []map[string]string{{"id": turn, "status": "inProgress"}}})
 	}
+
+	readActive("first")
+	reply("thread/items/list", json.RawMessage(`{"data":[
+		{"item":{"id":"ask","type":"agentMessage","delivery":"async","questions":[{"title":"Color?"}]}}
+	],"nextCursor":"page2"}`))
+
+	cursor := reply("thread/items/list", json.RawMessage(`{"data":[{"item":{"id":"work","type":"commandExecution"}}]}`))
+	if cursor != "page2" {
+		t.Fatalf("page cursor = %v, want page2", cursor)
+	}
+
+	checkStatus("question", 1)
+
+	// A refresh with no new items must preserve the pending question.
+	notify()
+	readActive("first")
+
+	cursor = reply("thread/items/list", json.RawMessage(`{"data":[]}`))
+
+	anchor, ok := cursor.(map[string]any)
+	if !ok || anchor["type"] != "item" || anchor["itemId"] != "work" {
+		t.Fatalf("expected to resume after work, got %v", cursor)
+	}
+
+	checkStatus("question", 1)
+
+	// A turn can end and a new one start between polls.
+	notify()
+	readActive("second")
+
+	if cursor := reply("thread/items/list", json.RawMessage(`{"data":[]}`)); cursor != nil {
+		t.Fatalf("new turn reused previous cursor %v", cursor)
+	}
+
+	checkStatus("working", 0)
 
 	m.reconcile(ctx, nil)
 
