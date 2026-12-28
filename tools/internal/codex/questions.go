@@ -2,42 +2,60 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"maps"
-	"strings"
 )
 
-// Async questions leave the thread active. Track the turn's items because a
-// turn summary can retain an answered question and omit its reply.
+// The app server exposes async questions on messages but has no active flag
+// for unanswered ones. Replace this tracker when thread/read reports them.
+// https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L1876-L1882
+type questionTracker struct {
+	call  func(context.Context, string, any, any) error
+	scans map[string]*questionScan
+}
+
 type questionScan struct {
 	turnID, lastItem string
-	pending          map[string]string // Question ID to originating message ID.
+	pending          pendingQuestions
 }
 
-type questionItem struct {
-	ID, Type, Delivery string
-	Questions          []struct{}
-	Content            json.RawMessage
+func newQuestionTracker(call func(context.Context, string, any, any) error) questionTracker {
+	return questionTracker{call: call, scans: make(map[string]*questionScan)}
 }
 
-func (c *Client) hasPendingQuestions(ctx context.Context, id string) bool {
+func (q *questionTracker) retain(loaded map[string]bool) {
+	maps.DeleteFunc(q.scans, func(id string, _ *questionScan) bool { return !loaded[id] })
+}
+
+func (q *questionTracker) forget(id string) {
+	delete(q.scans, id)
+}
+
+// A turn summary can retain an answered question and omit the reply. Follow
+// the items of the current turn, resuming after the last one we processed.
+func (q *questionTracker) hasPending(ctx context.Context, thread Thread) bool {
+	id := thread.ID
+
+	if thread.Status.Type != "active" || len(thread.Status.ActiveFlags) != 0 {
+		q.forget(id)
+		return false
+	}
+
 	var turns struct{ Data []struct{ ID, Status string } }
 
-	err := c.call(ctx, "thread/turns/list", map[string]any{
+	err := q.call(ctx, "thread/turns/list", map[string]any{
 		"threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded",
 	}, &turns)
 	if err != nil || len(turns.Data) == 0 || turns.Data[0].Status != "inProgress" {
-		delete(c.questions, id)
+		q.forget(id)
 		return false
 	}
 
 	turn := turns.Data[0]
 
-	scan := c.questions[id]
+	scan := q.scans[id]
 	if scan == nil || scan.turnID != turn.ID {
-		scan = &questionScan{turnID: turn.ID, pending: make(map[string]string)}
-		c.questions[id] = scan
+		scan = &questionScan{turnID: turn.ID, pending: make(pendingQuestions)}
+		q.scans[id] = scan
 	}
 
 	params := map[string]any{
@@ -54,14 +72,15 @@ func (c *Client) hasPendingQuestions(ctx context.Context, id string) bool {
 			NextCursor string
 		}
 
-		if err := c.call(ctx, "thread/items/list", params, &page); err != nil {
+		if err := q.call(ctx, "thread/items/list", params, &page); err != nil {
 			// History can be unavailable even when thread metadata is readable.
-			delete(c.questions, id)
+			q.forget(id)
 			return false
 		}
 
 		for _, row := range page.Data {
-			scan.observe(row.Item)
+			scan.lastItem = row.Item.ID
+			scan.pending.observe(row.Item)
 		}
 
 		if page.NextCursor == "" {
@@ -69,89 +88,5 @@ func (c *Client) hasPendingQuestions(ctx context.Context, id string) bool {
 		}
 
 		params["cursor"] = page.NextCursor
-	}
-}
-
-func (s *questionScan) observe(item questionItem) {
-	s.lastItem = item.ID
-
-	switch item.Type {
-	case "agentMessage":
-		if item.Delivery == "async" {
-			for i := range item.Questions {
-				key := fmt.Sprintf(`["request_user_input_async",%q,%d]`, item.ID, i)
-				s.pending[key] = item.ID
-			}
-		}
-	case "userMessage":
-		if len(s.pending) > 0 {
-			s.resolve(item.Content)
-		}
-	}
-}
-
-func (s *questionScan) resolve(content json.RawMessage) {
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(content, &parts) != nil {
-		return
-	}
-
-	var text string
-
-	for _, part := range parts {
-		switch part.Type {
-		case "skill", "mention":
-			continue
-		case "text":
-			if text != "" {
-				return
-			}
-
-			text = strings.TrimSpace(part.Text)
-		default:
-			return
-		}
-	}
-
-	const marker = "\n## My request for Codex:\n"
-	if strings.HasPrefix(text, "# Context from my IDE setup:\n") {
-		if i := strings.LastIndex(text, marker); i >= 0 {
-			text = strings.TrimSpace(text[i+len(marker):])
-		}
-	}
-
-	body, start := strings.CutPrefix(text, "<send_user_message_question_reply>")
-
-	body, end := strings.CutSuffix(body, "</send_user_message_question_reply>")
-	if !start || !end {
-		return
-	}
-
-	body = strings.TrimSpace(body)
-	if strings.HasPrefix(body, "{") {
-		body = "[" + body + "]"
-	}
-
-	var replies []struct {
-		QuestionItemID string  `json:"questionItemId"`
-		Question       *string `json:"question"`
-		Answer         *string `json:"answer"`
-	}
-	if json.Unmarshal([]byte(body), &replies) != nil {
-		return
-	}
-
-	for _, reply := range replies {
-		if reply.Question == nil || reply.Answer == nil {
-			continue
-		}
-
-		// Older desktop replies identify the whole message.
-		maps.DeleteFunc(s.pending, func(key, message string) bool {
-			return reply.QuestionItemID == key || reply.QuestionItemID == message
-		})
 	}
 }

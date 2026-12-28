@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -33,7 +32,7 @@ type Client struct {
 	changed   chan struct{}
 	done      chan struct{}
 	readErr   error
-	questions map[string]*questionScan
+	questions questionTracker
 }
 
 type response struct {
@@ -90,8 +89,8 @@ func ConnectStream(ctx context.Context, stream net.Conn) (*Client, error) {
 	client := &Client{
 		conn: conn, replies: make(chan response, 1),
 		changed: make(chan struct{}, 1), done: make(chan struct{}),
-		questions: make(map[string]*questionScan),
 	}
+	client.questions = newQuestionTracker(client.call)
 
 	go client.receive(ctx)
 
@@ -223,7 +222,7 @@ func (c *Client) LoadedIDs(ctx context.Context) ([]string, error) {
 		}
 	}
 
-	maps.DeleteFunc(c.questions, func(id string, _ *questionScan) bool { return !seen[id] })
+	c.questions.retain(seen)
 
 	return ids, nil
 }
@@ -239,7 +238,7 @@ type Thread struct {
 	}
 }
 
-// ReadResult includes thread metadata and unread state.
+// ReadResult includes thread metadata, unread state and any detected async questions.
 type ReadResult struct {
 	PendingQuestions bool `json:"-"`
 	Thread           Thread
@@ -253,17 +252,18 @@ func (c *Client) ReadThread(ctx context.Context, id string) (ReadResult, error) 
 	var result ReadResult
 
 	err := c.call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &result)
-	if err == nil && result.Thread.ID != id {
+	if err != nil {
+		c.questions.forget(id)
+		return result, err
+	}
+
+	if result.Thread.ID != id {
 		return ReadResult{}, fmt.Errorf("%w: Codex returned a different thread", os.ErrInvalid)
 	}
 
-	if status := result.Thread.Status; err == nil && status.Type == "active" && len(status.ActiveFlags) == 0 {
-		result.PendingQuestions = c.hasPendingQuestions(ctx, id)
-	} else {
-		delete(c.questions, id)
-	}
+	result.PendingQuestions = c.questions.hasPending(ctx, result.Thread)
 
-	return result, err
+	return result, nil
 }
 
 // History contains the latest turn and its most recent items.
