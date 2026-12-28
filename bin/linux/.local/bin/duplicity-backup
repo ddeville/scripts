@@ -28,6 +28,9 @@ esac
 PASSPHRASE=$(</etc/duplicity/credentials/gpg_pass)
 export PASSPHRASE
 
+# Large backups can fill the RAM-backed /tmp.
+export TMPDIR=/var/tmp
+
 # The list of directories to exclude when backing up the root directory.
 #
 # Note that earlier `include/exclude` "override" the ones that come after in the
