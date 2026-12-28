@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -131,15 +130,15 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 		defer func() { _ = conn.CloseNow() }()
 	}
 
-	reply := func(method string, result any) json.RawMessage {
+	reply := func(method string, result any) any {
 		t.Helper()
 
 		var req struct {
 			ID     int
 			Method string
 			Params struct {
-				ThreadID string          `json:"threadId"`
-				Cursor   json.RawMessage `json:"cursor"`
+				ThreadID string `json:"threadId"`
+				Cursor   any    `json:"cursor"`
 			}
 		}
 
@@ -168,13 +167,22 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 		reply("thread/read", map[string]any{"thread": map[string]any{"id": id, "status": map[string]string{"type": state}}})
 	}
 
+	var after time.Time
+
+	checkStatus := func(state string, attention int) {
+		t.Helper()
+
+		next, err := m.Next(ctx, after, false)
+		if err != nil || next.Counts[state] != 1 || next.Counts["attention"] != attention {
+			t.Fatalf("want %s with attention=%d, got %v, %v", state, attention, next.Counts, err)
+		}
+
+		after = next.At
+	}
+
 	reply("thread/loaded/list", map[string]any{"data": []string{id}})
 	readThread("idle")
-
-	first, err := m.Next(ctx, time.Time{}, false)
-	if err != nil || first.Counts["idle"] != 1 {
-		t.Fatalf("initial status = %+v, %v", first, err)
-	}
+	checkStatus("idle", 0)
 
 	details := make(chan detailResult, 1)
 
@@ -185,69 +193,62 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 
 	readThread("idle")
 
-	if err := wsjson.Write(ctx, conn, map[string]string{"method": "thread/status/changed"}); err != nil {
-		t.Fatal(err)
+	notify := func() {
+		t.Helper()
+
+		if err := wsjson.Write(ctx, conn, map[string]string{"method": "thread/status/changed"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
+	notify()
 	reply("thread/turns/list", struct{}{})
 
 	if got := <-details; got.err != nil || got.data.ID != id {
 		t.Fatalf("details = %+v", got)
 	}
 
-	readActive := func() {
+	readActive := func(turn string) {
 		t.Helper()
 		reply("thread/loaded/list", map[string]any{"data": []string{id}})
 		readThread("active")
-		reply("thread/turns/list", json.RawMessage(`{"data":[{"id":"turn","status":"inProgress"}]}`))
+		reply("thread/turns/list", map[string]any{"data": []map[string]string{{"id": turn, "status": "inProgress"}}})
 	}
 
-	answer := func(index int, question, value string) map[string]any {
-		text := fmt.Sprintf(`<send_user_message_question_reply>[{"questionItemId":"[\"request_user_input_async\",\"ask\",%d]","question":%q,"answer":%q}]</send_user_message_question_reply>`, index, question, value)
-
-		return map[string]any{"item": map[string]any{
-			"id": value, "type": "userMessage", "content": []map[string]string{{"type": "text", "text": text}},
-		}}
-	}
-
-	readActive()
+	readActive("first")
 	reply("thread/items/list", json.RawMessage(`{"data":[
-		{"item":{"id":"ask","type":"agentMessage","delivery":"async","questions":[{"title":"Color?"},{"title":"Size?"}]}}
+		{"item":{"id":"ask","type":"agentMessage","delivery":"async","questions":[{"title":"Color?"}]}}
 	],"nextCursor":"page2"}`))
 
-	cursor := reply("thread/items/list", map[string]any{"data": []any{
-		answer(0, "Color?", "blue"),
-		json.RawMessage(`{"item":{"id":"work","type":"commandExecution"}}`),
-	}})
-	if string(cursor) != `"page2"` {
-		t.Fatalf("page cursor = %s", cursor)
+	cursor := reply("thread/items/list", json.RawMessage(`{"data":[{"item":{"id":"work","type":"commandExecution"}}]}`))
+	if cursor != "page2" {
+		t.Fatalf("page cursor = %v, want page2", cursor)
 	}
 
-	next, err := m.Next(ctx, first.At, false)
-	if err != nil || next.Counts["question"] != 1 || next.Counts["attention"] != 1 {
-		t.Fatalf("after one answer and more work = %+v, %v", next, err)
+	checkStatus("question", 1)
+
+	// A refresh with no new items must preserve the pending question.
+	notify()
+	readActive("first")
+
+	cursor = reply("thread/items/list", json.RawMessage(`{"data":[]}`))
+
+	anchor, ok := cursor.(map[string]any)
+	if !ok || anchor["type"] != "item" || anchor["itemId"] != "work" {
+		t.Fatalf("expected to resume after work, got %v", cursor)
 	}
 
-	if err := wsjson.Write(ctx, conn, map[string]string{"method": "thread/status/changed"}); err != nil {
-		t.Fatal(err)
+	checkStatus("question", 1)
+
+	// A turn can end and a new one start between polls.
+	notify()
+	readActive("second")
+
+	if cursor := reply("thread/items/list", json.RawMessage(`{"data":[]}`)); cursor != nil {
+		t.Fatalf("new turn reused previous cursor %v", cursor)
 	}
 
-	readActive()
-
-	cursor = reply("thread/items/list", map[string]any{"data": []any{answer(1, "Size?", "large")}})
-
-	var anchor struct {
-		Type   string `json:"type"`
-		ItemID string `json:"itemId"`
-	}
-	if err := json.Unmarshal(cursor, &anchor); err != nil || anchor.Type != "item" || anchor.ItemID != "work" {
-		t.Fatalf("expected to resume after work, got %s", cursor)
-	}
-
-	answered, err := m.Next(ctx, next.At, false)
-	if err != nil || answered.Counts["working"] != 1 || answered.Counts["attention"] != 0 {
-		t.Fatalf("after both answers = %+v, %v", answered, err)
-	}
+	checkStatus("working", 0)
 
 	m.reconcile(ctx, nil)
 

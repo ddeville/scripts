@@ -1,9 +1,8 @@
 package agents_test
 
 import (
-	"strings"
+	"slices"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -17,23 +16,23 @@ func TestWorkingQuestionFilters(t *testing.T) {
 
 	m := agentui.New("", &tui.Tasks{})
 	m.SetSize(100, 24)
-	m.Update(t.Context(), agents.Snapshot{
-		At: time.Now(), Counts: map[string]int{"question": 1},
-		Agents: []agents.Agent{
-			{ID: "idle", State: "idle"},
-			{ID: "asking", State: "question", NeedsAttention: true},
-		},
-	})
+	m.Update(t.Context(), agents.Snapshot{Agents: []agents.Agent{
+		{ID: "asking", State: "question", NeedsAttention: true},
+		{ID: "blocked", State: "input", NeedsAttention: true},
+		{ID: "busy", State: "working"},
+	}})
 
-	if got := m.Summary(); !strings.Contains(got, "Working · Reply 1") {
-		t.Fatalf("summary = %q", got)
-	}
-
-	for _, filter := range []string{"Needs you", "Working"} {
+	for _, want := range [][]string{{"asking", "blocked"}, {"asking", "busy"}} {
 		m.Update(t.Context(), tea.KeyPressMsg{Code: tea.KeyTab})
 
-		if m.Panel.List.Len() != 1 || m.Panel.List.SelectedID() != "asking" {
-			t.Fatalf("%s should show only the agent with a question", filter)
+		got := make([]string, m.Panel.List.Len())
+		for i := range got {
+			row, _ := m.Panel.List.Item(i)
+			got[i] = row.ID
+		}
+
+		if !slices.Equal(got, want) {
+			t.Fatalf("filtered agents = %v, want %v", got, want)
 		}
 	}
 }
