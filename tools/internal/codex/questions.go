@@ -3,6 +3,8 @@ package codex
 import (
 	"context"
 	"maps"
+
+	"github.com/ddeville/scripts/tools/internal/codex/asyncquestions"
 )
 
 // The app server exposes async questions on messages but has no active flag
@@ -15,7 +17,7 @@ type questionTracker struct {
 
 type questionScan struct {
 	turnID, lastItem string
-	pending          pendingQuestions
+	questions        asyncquestions.Tracker
 }
 
 func newQuestionTracker(call func(context.Context, string, any, any) error) questionTracker {
@@ -54,7 +56,7 @@ func (q *questionTracker) hasPending(ctx context.Context, thread Thread) bool {
 
 	scan := q.scans[id]
 	if scan == nil || scan.turnID != turn.ID {
-		scan = &questionScan{turnID: turn.ID, pending: make(pendingQuestions)}
+		scan = &questionScan{turnID: turn.ID}
 		q.scans[id] = scan
 	}
 
@@ -68,7 +70,7 @@ func (q *questionTracker) hasPending(ctx context.Context, thread Thread) bool {
 
 	for {
 		var page struct {
-			Data       []struct{ Item questionItem }
+			Data       []struct{ Item asyncquestions.Item }
 			NextCursor string
 		}
 
@@ -80,11 +82,11 @@ func (q *questionTracker) hasPending(ctx context.Context, thread Thread) bool {
 
 		for _, row := range page.Data {
 			scan.lastItem = row.Item.ID
-			scan.pending.observe(row.Item)
+			scan.questions.Observe(row.Item)
 		}
 
 		if page.NextCursor == "" {
-			return len(scan.pending) > 0
+			return scan.questions.Pending()
 		}
 
 		params["cursor"] = page.NextCursor

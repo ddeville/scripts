@@ -1,4 +1,5 @@
-package codex
+// Package asyncquestions matches Codex async questions with replies in turn history.
+package asyncquestions
 
 import (
 	"encoding/json"
@@ -7,31 +8,45 @@ import (
 	"strings"
 )
 
-// questionItem keeps only the fields needed to match questions and answers.
+// Item is the subset of a Codex thread item needed to match questions and answers.
 // https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/item.rs#L326-L354
-type questionItem struct {
-	ID, Type, Delivery string
-	Questions          []struct{}
-	Content            json.RawMessage
+type Item struct {
+	ID        string          `json:"id"`
+	Type      string          `json:"type"`
+	Delivery  string          `json:"delivery"`
+	Questions []struct{}      `json:"questions"`
+	Content   json.RawMessage `json:"content"`
 }
 
-// pendingQuestions maps each question ID to its message ID. These IDs and
-// the reply format below are conventions shared by the Codex TUI and desktop.
-// https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/bottom_pane/async_questions/state.rs#L20-L27
-type pendingQuestions map[string]string
+// Tracker tracks unanswered questions in a single turn. Its zero value is ready to use.
+type Tracker struct {
+	pending map[string]string // Question ID to originating message ID.
+}
 
-func (p pendingQuestions) observe(item questionItem) {
+// Pending reports whether any observed question still needs an answer.
+func (t *Tracker) Pending() bool { return len(t.pending) > 0 }
+
+// Observe processes one item. Feed items once each, in chronological order.
+func (t *Tracker) Observe(item Item) {
 	switch item.Type {
 	case "agentMessage":
-		if item.Delivery == "async" {
-			for i := range item.Questions {
-				key := fmt.Sprintf(`["request_user_input_async",%q,%d]`, item.ID, i)
-				p[key] = item.ID
-			}
+		if item.Delivery != "async" || len(item.Questions) == 0 {
+			return
+		}
+
+		if t.pending == nil {
+			t.pending = make(map[string]string)
+		}
+
+		// The TUI and desktop identify each question by its position in the message.
+		// https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/bottom_pane/async_questions/state.rs#L20-L27
+		for i := range item.Questions {
+			key := fmt.Sprintf(`["request_user_input_async",%q,%d]`, item.ID, i)
+			t.pending[key] = item.ID
 		}
 	case "userMessage":
-		if len(p) > 0 {
-			p.resolve(item.Content)
+		if t.Pending() {
+			t.resolve(item.Content)
 		}
 	}
 }
@@ -39,7 +54,7 @@ func (p pendingQuestions) observe(item questionItem) {
 // Codex accepts a single reply or an array, optionally after IDE context.
 // https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/async_question_reply.rs#L10-L39
 // https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/context-fragments/src/answered_question.rs#L77-L90
-func (p pendingQuestions) resolve(content json.RawMessage) {
+func (t *Tracker) resolve(content json.RawMessage) {
 	var parts []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -100,7 +115,7 @@ func (p pendingQuestions) resolve(content json.RawMessage) {
 
 		// Older desktop replies identify the whole message.
 		// https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/bottom_pane/async_questions/state.rs#L167-L174
-		maps.DeleteFunc(p, func(key, message string) bool {
+		maps.DeleteFunc(t.pending, func(key, message string) bool {
 			return reply.QuestionItemID == key || reply.QuestionItemID == message
 		})
 	}
