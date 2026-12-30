@@ -18,7 +18,7 @@ open_presets = "leader p"
 [tui]
 animations = false
 fullscreen_transcript = false
-notification_method = "auto"
+notifications = false
 show_tooltips = false
 status_line = [
   "model-with-reasoning",
