@@ -3,22 +3,30 @@ package notifications
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/config"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/notifications/desktop"
 )
 
-// Start follows one shared monitor. Stop withdraws outstanding alerts.
-func Start(ctx context.Context, monitor *agents.Monitor, server string) (stop func()) {
+// Start follows the shared monitor. Re-enabling alerts uses the latest
+// snapshot as a baseline so existing requests don't trigger notifications.
+func Start(ctx context.Context, monitor *agents.Monitor, server string) (configure func(config.Notifications), stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
 
+	var (
+		mu      sync.Mutex
+		enabled bool
+		current []agents.Agent
+	)
+
+	updateDesktop, stopDesktop := desktop.Start(ctx, server)
+
+	done := make(chan struct{})
 	go func() {
 		defer close(done)
-
-		update, stopDesktop := desktop.Start(ctx, server)
-		defer stopDesktop()
 
 		var after time.Time
 		for {
@@ -28,12 +36,42 @@ func Start(ctx context.Context, monitor *agents.Monitor, server string) (stop fu
 			}
 
 			after = data.At
-			update(data.Agents)
+
+			mu.Lock()
+
+			current = data.Agents
+			if enabled {
+				updateDesktop(current)
+			}
+
+			mu.Unlock()
 		}
 	}()
 
-	return func() {
-		cancel()
-		<-done
+	configure = func(next config.Notifications) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		enabled = next.Mode == "desktop"
+		if enabled {
+			updateDesktop(current)
+		} else {
+			updateDesktop(nil)
+		}
 	}
+
+	stop = func() {
+		mu.Lock()
+		cancel()
+		mu.Unlock()
+
+		<-done
+		stopDesktop()
+	}
+
+	return configure, stop
 }

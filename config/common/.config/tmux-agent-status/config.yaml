@@ -1,0 +1,3 @@
+notifications:
+  # desktop or off. Reload with prefix + r.
+  mode: desktop

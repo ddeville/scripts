@@ -67,7 +67,7 @@ func TestWatcherYieldsAfterFailedFirstPoll(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		handle(t.Context(), server, agents.NewMonitor(), "new", func() { t.Error("watcher stopped the new daemon") })
+		handle(t.Context(), server, agents.NewMonitor(), "new", func() { t.Error("watcher stopped the new daemon") }, nil)
 	}()
 
 	_, err := roundTrip(client, clientHello(), request{Snapshot: &snapshotRequest{Partial: true}})
@@ -148,7 +148,7 @@ func TestUpgradeWaitsForShutdown(t *testing.T) { //nolint:paralleltest // Uses t
 		go handle(t.Context(), server, agents.NewMonitor(), "old", func() {
 			close(stopping)
 			<-stopped
-		})
+		}, nil)
 
 		result := make(chan error, 1)
 
