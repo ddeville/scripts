@@ -24,7 +24,7 @@ type Package interface {
 	Version(r devtools.Receipt) (string, error)
 	Layout() Layout
 	Unpack(ctx context.Context, r devtools.Receipt, root *os.Root, src *os.File) error
-	Verify(ctx context.Context, dir, version string) error
+	Verify(ctx context.Context, dir string) error
 }
 
 // Layout exposes either a single executable or a tree with stable public links.
@@ -123,12 +123,11 @@ func (i *Target) check(ctx context.Context) (devtools.Receipt, error) {
 		return devtools.Receipt{}, fmt.Errorf("check installation: %w", err)
 	}
 
-	version, err := i.pkg.Version(r)
-	if err != nil {
+	if _, err := i.pkg.Version(r); err != nil {
 		return devtools.Receipt{}, fmt.Errorf("check installed receipt: %w", err)
 	}
 
-	if err := i.pkg.Verify(ctx, i.current, version); err != nil {
+	if err := i.pkg.Verify(ctx, i.current); err != nil {
 		return r, fmt.Errorf("verify installation: %w", err)
 	}
 
@@ -163,7 +162,7 @@ func (i *Target) Install(ctx context.Context, r devtools.Receipt, artifact strin
 		return err
 	}
 
-	if err := i.pkg.Verify(ctx, dir, version); err != nil {
+	if err := i.pkg.Verify(ctx, dir); err != nil {
 		return fmt.Errorf("verify staged package: %w", err)
 	}
 

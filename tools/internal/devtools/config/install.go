@@ -89,7 +89,7 @@ func (c Spec) Unpack(_ context.Context, _ devtools.Receipt, root *os.Root, src *
 }
 
 // Verify checks each installed file against the bundle manifest.
-func (c Spec) Verify(_ context.Context, dir, _ string) error {
+func (c Spec) Verify(_ context.Context, dir string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return fmt.Errorf("open configuration: %w", err)
