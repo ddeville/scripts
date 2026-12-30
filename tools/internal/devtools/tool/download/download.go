@@ -35,45 +35,35 @@ func New() (*Downloader, error) {
 	}, nil
 }
 
-// Artifact identifies the files needed for an offline installation.
+// Artifact identifies a release and its local cache path.
 type Artifact struct {
 	Receipt devtools.Receipt
 	Version string
 	Path    string
-	index   string
 	url     string
 }
 
 // Resolve reads release metadata so an up-to-date installation can skip the download.
-func (d *Downloader) Resolve(ctx context.Context, t tool.Spec, offline bool) (Artifact, error) {
-	dir := filepath.Join(d.Cache, "linux-"+t.GOARCH, t.Name)
-	a := Artifact{index: filepath.Join(dir, "latest.json")}
-
-	var err error
-	if offline {
-		a.Receipt, err = devtools.ReadReceipt(a.index)
-	} else {
-		a.Receipt, err = d.latest(ctx, t)
-	}
-
+func (d *Downloader) Resolve(ctx context.Context, t tool.Spec) (Artifact, error) {
+	r, err := d.latest(ctx, t)
 	if err != nil {
 		return Artifact{}, fmt.Errorf("resolve %s: %w", t.Name, err)
 	}
 
-	a.Version, err = t.Version(a.Receipt)
+	version, err := t.Version(r)
 	if err != nil {
 		return Artifact{}, fmt.Errorf("validate %s release: %w", t.Name, err)
 	}
 
-	a.Path = filepath.Join(dir, strings.TrimPrefix(a.Receipt.Digest, "sha256:"))
-	if !offline {
-		a.url = "https://github.com/" + t.Repo + "/releases/download/" + a.Receipt.Tag + "/" + t.Asset(a.Receipt.Tag)
-	}
-
-	return a, nil
+	return Artifact{
+		Receipt: r,
+		Version: version,
+		Path:    filepath.Join(d.Cache, "linux-"+t.GOARCH, t.Name, strings.TrimPrefix(r.Digest, "sha256:")),
+		url:     "https://github.com/" + t.Repo + "/releases/download/" + r.Tag + "/" + t.Asset(r.Tag),
+	}, nil
 }
 
-// Fetch verifies the cached bytes or downloads them if Resolve selected an online release.
+// Fetch reuses a verified cache entry or downloads the release.
 func (d *Downloader) Fetch(ctx context.Context, a Artifact) error {
 	cached, err := os.Open(a.Path) // #nosec G304 -- Filename is the validated SHA-256 hex digest.
 	if err == nil {
@@ -83,10 +73,6 @@ func (d *Downloader) Fetch(ctx context.Context, a Artifact) error {
 		if err == nil {
 			return nil
 		}
-	}
-
-	if a.url == "" {
-		return fmt.Errorf("cached %s: %w", a.Receipt.Tag, err)
 	}
 
 	body, err := d.get(ctx, a.url)
@@ -102,12 +88,8 @@ func (d *Downloader) Fetch(ctx context.Context, a Artifact) error {
 	return nil
 }
 
-// Publish marks the verified download as the one to use offline.
-func (a Artifact) Publish() error {
-	if err := a.Receipt.WriteReceipt(a.index); err != nil {
-		return fmt.Errorf("save cache receipt: %w", err)
-	}
-
+// PruneCache removes older downloads after a successful install.
+func (a Artifact) PruneCache() {
 	dir := filepath.Dir(a.Path)
 
 	entries, _ := os.ReadDir(dir)
@@ -116,8 +98,6 @@ func (a Artifact) Publish() error {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
-
-	return nil
 }
 
 func (d *Downloader) get(ctx context.Context, url string) (io.ReadCloser, error) {

@@ -90,7 +90,7 @@ func (i *installer) runTool(ctx context.Context, t tool.Spec, opts options) (str
 		}
 	}
 
-	a, err := i.downloads.Resolve(ctx, t, opts.offline)
+	a, err := i.downloads.Resolve(ctx, t)
 	if err != nil {
 		return "", fmt.Errorf("resolve release: %w", err)
 	}
@@ -107,11 +107,7 @@ func (i *installer) runTool(ctx context.Context, t tool.Spec, opts options) (str
 		return "", fmt.Errorf("install tool: %w", err)
 	}
 
-	if !opts.offline {
-		if err := a.Publish(); err != nil {
-			return "", fmt.Errorf("installed %s but could not update cache: %w", a.Version, err)
-		}
-	}
+	a.PruneCache()
 
 	return "installed " + a.Version, nil
 }
