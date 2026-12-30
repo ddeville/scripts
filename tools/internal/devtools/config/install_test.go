@@ -38,7 +38,7 @@ func TestNvimFetchesAndCachesPinnedPlugin(t *testing.T) {
 	}
 
 	pin := testgit.Run(t, upstream, "rev-parse", "HEAD~1")
-	spec := catalogSpec(t, "nvim")
+	spec := config.Named("nvim")
 	files := bundle.Files{
 		"lazy-lock.json":      {Data: []byte(`{"lazy.nvim":{"commit":"` + pin + `"}}`)},
 		"lua/config/lazy.lua": {Data: []byte(`return { 'folke/lazy.nvim' }`)},
@@ -80,11 +80,11 @@ func TestUnmanagedLink(t *testing.T) {
 	}
 }
 
-func TestScriptsUpgrade(t *testing.T) {
+func TestBinUpgrade(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	spec := catalogSpec(t, "scripts")
+	spec := config.Bin()
 	files := bundle.Files{
 		"bin/tool":  {Data: []byte("first"), Executable: true},
 		"lib/utils": {Data: []byte("helpers")},
@@ -190,20 +190,6 @@ func TestInvalidLinks(t *testing.T) {
 			t.Fatalf("links %q: expected invalid layout, got %v", links, err)
 		}
 	}
-}
-
-func catalogSpec(t *testing.T, name string) config.Spec {
-	t.Helper()
-
-	for _, spec := range config.Catalog() {
-		if spec.Name == name {
-			return spec
-		}
-	}
-
-	t.Fatalf("missing %s configuration", name)
-
-	return config.Spec{}
 }
 
 func checkFile(t *testing.T, root, name, want string) {

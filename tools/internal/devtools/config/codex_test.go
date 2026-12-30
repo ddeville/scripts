@@ -17,10 +17,8 @@ import (
 	"github.com/ddeville/scripts/tools/internal/devtools/install"
 )
 
-func codexFixture(t *testing.T) (config.Spec, bundle.Files) {
-	t.Helper()
-
-	files := bundle.Files{
+func codexFixture() (config.Spec, bundle.Files) {
+	return config.Named("codex"), bundle.Files{
 		"AGENTS.md":                        {Data: []byte("instructions")},
 		"skills/personal/example/SKILL.md": {Data: []byte("personal")},
 		"config.shared.toml": {Data: []byte(`approval_policy = "on-request"
@@ -29,15 +27,13 @@ theme = "dark"
 terminal_title = ["thread-id"]
 `)},
 	}
-
-	return catalogSpec(t, "codex"), files
 }
 
 func TestCodexBundleExcludesLocalState(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	spec, files := codexFixture(t)
+	spec, files := codexFixture()
 
 	clean, err := spec.Bundle(t.Context(), home, files, io.Discard)
 	if err != nil {
@@ -58,7 +54,7 @@ func TestCodexSettings(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	spec, files := codexFixture(t)
+	spec, files := codexFixture()
 	apply(t, home, spec, files)
 
 	root := filepath.Join(home, ".codex")
@@ -112,7 +108,7 @@ func TestCodexUpgradePreservesLocalState(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	spec, files := codexFixture(t)
+	spec, files := codexFixture()
 	root := filepath.Join(home, ".codex")
 	guide := filepath.Join(root, "AGENTS.md")
 	work := filepath.Join(root, "skills/openai")
@@ -166,7 +162,7 @@ func TestCodexInvalidSettings(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	spec, files := codexFixture(t)
+	spec, files := codexFixture()
 	apply(t, home, spec, files)
 
 	const invalid = "local_setting = 1\nlocal_setting = 2"

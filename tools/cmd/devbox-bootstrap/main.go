@@ -105,17 +105,16 @@ func packageCommand(name, description string, opts options) *cobra.Command {
 			return i.runProfile(cmd, tools, p, opts)
 		},
 	}
-	cmd.Flags().StringVar(&opts.profile, "profile", "", "select mode, tools and configs from devbox-bootstrap/<name>.yaml in the config directory")
+	cmd.Flags().StringVar(&opts.profile, "profile", "", "select mode, tools, configs and bin from devbox-bootstrap/<name>.yaml in the config directory")
 	cmd.Flags().StringVar(&opts.host, "host", "", "SSH destination (required for remote profiles)")
 
 	return cmd
 }
 
 func (i *installer) runProfile(cmd *cobra.Command, tools []tool.Spec, p profile, opts options) error {
-	names := p.Tools
-	if len(names) == 0 && len(p.Configs) == 0 && opts.update {
-		names = i.managedTools(tools)
-		if len(names) == 0 {
+	if p.empty() && opts.update {
+		p.Tools = i.managedTools(tools)
+		if len(p.Tools) == 0 {
 			cmd.Println("No managed tools to update.")
 			return nil
 		}
@@ -130,9 +129,8 @@ func (i *installer) runProfile(cmd *cobra.Command, tools []tool.Spec, p profile,
 
 	var tasks []task
 
-	allTools := len(names) == 0 && len(p.Configs) == 0
 	for _, t := range tools {
-		if allTools || slices.Contains(names, t.Name) {
+		if p.empty() || slices.Contains(p.Tools, t.Name) {
 			tasks = append(tasks, task{t.Name, func() (string, error) { return i.runTool(ctx, t, opts) }})
 		}
 	}
@@ -142,14 +140,22 @@ func (i *installer) runProfile(cmd *cobra.Command, tools []tool.Spec, p profile,
 		configs map[stow.Source]bundle.Files
 	)
 
-	for _, spec := range config.Catalog() {
-		if slices.Contains(p.Configs, spec.Name) {
-			source := spec.Source()
-			sources = append(sources, source)
-			tasks = append(tasks, task{spec.Name + "-config", func() (string, error) {
-				return i.runConfig(ctx, spec, configs[source], opts)
-			}})
+	addConfig := func(name string, spec config.Spec) {
+		source := spec.Source()
+		sources = append(sources, source)
+		tasks = append(tasks, task{name, func() (string, error) {
+			return i.runConfig(ctx, spec, configs[source], opts)
+		}})
+	}
+
+	for index, name := range p.Configs {
+		if !slices.Contains(p.Configs[:index], name) {
+			addConfig(name+"-config", config.Named(name))
 		}
+	}
+
+	if p.Bin {
+		addConfig("bin", config.Bin())
 	}
 
 	if len(sources) > 0 && !opts.check {

@@ -14,4 +14,4 @@ configs:
   - fish
   - nvim
   - ripgrep
-  - scripts
+bin: true

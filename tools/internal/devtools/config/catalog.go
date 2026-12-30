@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"path/filepath"
+	"regexp"
 
 	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 	"github.com/ddeville/scripts/tools/internal/devtools/config/codex"
@@ -37,19 +38,34 @@ func (c Spec) Source() stow.Source {
 	}
 }
 
-// Catalog is the shared allowlist for profile selection and remote installation.
-func Catalog() []Spec {
-	return []Spec{
-		{
-			Name:          "codex",
+var validName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+// ValidName restricts profile and configuration names to a single path component.
+func ValidName(name string) bool {
+	return validName.MatchString(name)
+}
+
+// Named links a directory under ~/.config unless it needs special handling.
+func Named(name string) Spec {
+	switch name {
+	case "codex":
+		return Spec{
+			Name:          name,
 			Root:          ".codex",
 			Links:         []string{"AGENTS.md", "skills/personal"},
 			OptionalLinks: []string{"skills/openai"},
 			Settings:      &install.Settings{Source: "config.shared.toml", Path: "config.toml", Merge: codex.Merge},
-		},
-		{Name: "fish", Links: []string{fish.Entry}, Pack: fish.Pack},
-		{Name: "nvim", Links: []string{"."}, Pack: nvim.Pack},
-		{Name: "ripgrep", Links: []string{"."}},
-		{Name: "scripts", Tree: "bin", Root: ".local", SharedDirs: []string{"bin", "lib"}},
+		}
+	case "fish":
+		return Spec{Name: name, Links: []string{fish.Entry}, Pack: fish.Pack}
+	case "nvim":
+		return Spec{Name: name, Links: []string{"."}, Pack: nvim.Pack}
+	default:
+		return Spec{Name: name, Links: []string{"."}}
 	}
+}
+
+// Bin links the scripts and libraries from the repository's bin tree.
+func Bin() Spec {
+	return Spec{Name: "bin", Tree: "bin", Root: ".local", SharedDirs: []string{"bin", "lib"}}
 }

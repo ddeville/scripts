@@ -43,9 +43,8 @@ func serve(ctx context.Context) error {
 		packages[pkg.ID()] = pkg
 	}
 
-	for _, pkg := range config.Catalog() {
-		packages[pkg.ID()] = pkg
-	}
+	bin := config.Bin()
+	packages[bin.ID()] = bin
 
 	in := bufio.NewReader(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
@@ -74,6 +73,10 @@ func serve(ctx context.Context) error {
 
 		if req.Receipt == nil {
 			pkg = packages[req.ID]
+			if pkg == nil && req.Kind == "config" && config.ValidName(req.Name) {
+				pkg = config.Named(req.Name)
+			}
+
 			if pkg == nil || req.Size != 0 {
 				return fmt.Errorf("%w: unexpected inspection for %s %q", os.ErrInvalid, req.Kind, req.Name)
 			}

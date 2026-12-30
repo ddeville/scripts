@@ -51,10 +51,12 @@ func (i *Target) inspectLinks(layout Layout, parent string) error {
 
 	i.active = link{path: path, before: before}
 	if before != "" {
-		i.current = i.versionDir(before, i.entry)
-		if i.current == "" {
+		dir, ok := strings.CutSuffix(before, "/"+i.entry)
+		if !ok || filepath.Dir(dir) != i.parent || filepath.Join(dir, i.entry) != before {
 			return fmt.Errorf("%s: %w", path, errUnmanaged)
 		}
+
+		i.current = dir
 	}
 
 	for _, name := range layout.Links {
@@ -67,13 +69,7 @@ func (i *Target) inspectLinks(layout Layout, parent string) error {
 
 		next := filepath.Join(i.home, path, name)
 		if target != "" && target != next {
-			// A direct link from a single-entry installation must have a matching receipt.
-			dir := i.versionDir(target, filepath.Join(i.entry, name))
-			if len(layout.Links) != 1 || before != "" || dir == "" || !i.ownsVersion(dir) {
-				return fmt.Errorf("%s: %w", dest, errUnmanaged)
-			}
-
-			i.current = dir
+			return fmt.Errorf("%s: %w", dest, errUnmanaged)
 		}
 
 		i.public = append(i.public, link{path: dest, before: target, after: next})
@@ -201,15 +197,6 @@ func (i *Target) plan(dir string) ([]link, fileUpdate, error) {
 	update, err := layout.Settings.prepare(home, files, layout.Root)
 
 	return links, update, err
-}
-
-func (i *Target) versionDir(target, entry string) string {
-	dir, ok := strings.CutSuffix(target, "/"+entry)
-	if !ok || filepath.Dir(dir) != i.parent || filepath.Join(dir, entry) != target {
-		return ""
-	}
-
-	return dir
 }
 
 func (i *Target) activate(dir string) error {

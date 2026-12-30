@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -19,14 +18,18 @@ type profile struct {
 	Mode    string   `yaml:"mode"`
 	Tools   []string `yaml:"tools"`
 	Configs []string `yaml:"configs"`
+	Bin     bool     `yaml:"bin"`
+}
+
+func (p profile) empty() bool {
+	return len(p.Tools) == 0 && len(p.Configs) == 0 && !p.Bin
 }
 
 var (
-	errProfile       = errors.New("invalid devbox profile")
-	errSelection     = errors.New("choose either --profile or individual tool names")
-	errNeedHost      = errors.New("remote profiles require --host")
-	errLocalHost     = errors.New("--host requires a remote profile")
-	validProfileName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	errProfile   = errors.New("invalid devbox profile")
+	errSelection = errors.New("choose either --profile or individual tool names")
+	errNeedHost  = errors.New("remote profiles require --host")
+	errLocalHost = errors.New("--host requires a remote profile")
 )
 
 func (opts options) selection(cmd *cobra.Command, home string, args []string) (profile, error) {
@@ -56,7 +59,7 @@ func (opts options) selection(cmd *cobra.Command, home string, args []string) (p
 }
 
 func loadProfile(home, name string, knownTools []string) (profile, error) {
-	if !validProfileName.MatchString(name) {
+	if !config.ValidName(name) {
 		return profile{}, fmt.Errorf("%w: invalid name %q", errProfile, name)
 	}
 
@@ -97,8 +100,8 @@ func loadProfile(home, name string, knownTools []string) (profile, error) {
 		return profile{}, fmt.Errorf("%w: expected mode local or remote in %s", errProfile, path)
 	}
 
-	if len(p.Tools) == 0 && len(p.Configs) == 0 {
-		return profile{}, fmt.Errorf("%w: no tools or configs in %s", errProfile, path)
+	if p.empty() {
+		return profile{}, fmt.Errorf("%w: nothing selected in %s", errProfile, path)
 	}
 
 	for _, tool := range p.Tools {
@@ -107,10 +110,13 @@ func loadProfile(home, name string, knownTools []string) (profile, error) {
 		}
 	}
 
-	configs := config.Catalog()
 	for _, name := range p.Configs {
-		if !slices.ContainsFunc(configs, func(s config.Spec) bool { return s.Name == name }) {
-			return profile{}, fmt.Errorf("%w: unknown config %q in %s", errProfile, name, path)
+		if name == "bin" {
+			return profile{}, fmt.Errorf("%w: use bin: true instead of listing bin under configs in %s", errProfile, path)
+		}
+
+		if !config.ValidName(name) {
+			return profile{}, fmt.Errorf("%w: invalid config name %q in %s", errProfile, name, path)
 		}
 	}
 

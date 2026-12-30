@@ -102,18 +102,8 @@ func (c Spec) Verify(_ context.Context, dir string) error {
 	}
 
 	var manifest map[string]fileRecord
-
-	// Size-only manifests can still verify their original guarantees.
-	var sizes map[string]int64
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		if json.Unmarshal(data, &sizes) != nil {
-			return fmt.Errorf("decode config manifest: %w", err)
-		}
-
-		manifest = make(map[string]fileRecord, len(sizes))
-		for name, size := range sizes {
-			manifest[name] = fileRecord{Size: size}
-		}
+		return fmt.Errorf("decode config manifest: %w", err)
 	}
 
 	files, err := root.OpenRoot(c.dir())
@@ -135,7 +125,7 @@ func (c Spec) Verify(_ context.Context, dir string) error {
 		}
 
 		executable := info.Mode()&0o100 != 0
-		if !info.Mode().IsRegular() || info.Size() != want.Size || (sizes == nil && executable != want.Executable) {
+		if !info.Mode().IsRegular() || info.Size() != want.Size || executable != want.Executable {
 			return fmt.Errorf("%w: unexpected config file %s", errInvalidConfig, name)
 		}
 	}
