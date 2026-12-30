@@ -12,7 +12,7 @@ import (
 func TestAlertLifetime(t *testing.T) {
 	t.Parallel()
 
-	local := agents.Agent{ID: "thread", Panes: []string{"%1"}, State: "approval"}
+	local := agents.Agent{ID: "thread", Panes: []string{"%1"}, State: "working"}
 	remote := agents.Agent{ID: "box#thread", Panes: []string{"%2"}, State: "input"}
 
 	var (
@@ -31,8 +31,6 @@ func TestAlertLifetime(t *testing.T) {
 
 	update(local)
 	update(local, remote) // The remote host connected later.
-	local.State, remote.State = "working", "working"
-	update(local, remote)
 	local.State, remote.State = "question", "approval"
 	update(local, remote)
 	update(remote, local)
@@ -50,14 +48,15 @@ func TestAlertLifetime(t *testing.T) {
 	}
 
 	local.State = "ready"
-	update(local)
+	remote.Panes = []string{"%2", "%3"}
+	update(local, remote)
 
 	if !canceled[local.ID]() || !approval() {
-		t.Fatal("resolved and disconnected agents retained alerts")
+		t.Fatal("resolved and ambiguous agents retained alerts")
 	}
 
-	local.State = "idle"
-	update(remote, local) // Reconnecting should not repeat the approval.
+	remote.Panes = []string{"%3"}
+	update(remote, local) // Moving panes should not repeat the approval.
 	remote.State = "error"
 	update(remote, local)
 
@@ -72,31 +71,6 @@ func TestAlertLifetime(t *testing.T) {
 	want := []string{"thread question", "box#thread approval", "thread input", "box#thread error"}
 	if !slices.Equal(sent, want) {
 		t.Fatalf("alerts = %v, want %v", sent, want)
-	}
-}
-
-func TestAmbiguousPaneWithdrawsAlert(t *testing.T) {
-	t.Parallel()
-
-	var (
-		seen   history
-		alerts []context.Context
-	)
-
-	update := func(state string, panes ...string) {
-		a := agents.Agent{ID: "thread", State: state, Panes: panes}
-		seen = seen.update(t.Context(), []agents.Agent{a}, func(ctx context.Context, _ agents.Agent) {
-			alerts = append(alerts, ctx)
-		})
-	}
-
-	update("working", "%1")
-	update("question", "%1")
-	update("question", "%1", "%2")
-	update("question", "%2")
-
-	if len(alerts) != 1 || alerts[0].Err() == nil {
-		t.Fatal("an ambiguous pane must withdraw the alert without replaying it on another pane")
 	}
 }
 

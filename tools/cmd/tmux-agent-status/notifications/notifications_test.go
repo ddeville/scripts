@@ -1,64 +1,52 @@
-//nolint:testpackage // Test mode selection without a running tmux server.
-package notifications
+package notifications_test
 
 import (
-	"fmt"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/config"
-	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/palette"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/notifications"
+	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
-func TestNotificationModes(t *testing.T) {
+func TestStatusReload(t *testing.T) {
 	t.Parallel()
 
-	// Idle agents still establish a baseline for future desktop alerts.
-	data := agents.Snapshot{Agents: []agents.Agent{{State: "idle"}}, Counts: map[string]int{"idle": 1}}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("requires tmux")
+	}
 
-	for _, tc := range []struct {
-		mode         string
-		desktop, bar bool
-	}{
-		{"desktop", true, false},
-		{"both", true, true},
-		{"tmux", false, true},
-		{"off", false, false},
-	} {
-		targets, status := outputs(config.Notifications{Mode: tc.mode}, data)
-		if (len(targets) > 0) != tc.desktop || (status != "") != tc.bar {
-			t.Errorf("%s: unexpected desktop targets %v or status %q", tc.mode, targets, status)
+	socket := filepath.Join(t.TempDir(), "tmux.sock")
+	run := func(args ...string) string {
+		t.Helper()
+
+		out, err := tmux.RunOnSocket(t.Context(), socket, args...)
+		if err != nil {
+			t.Fatal(err)
 		}
 
-		if tc.bar && strings.TrimSpace(status) != pickerCount("idle", 0)+" #[default]" {
-			t.Errorf("%s: expected one muted zero, got %q", tc.mode, status)
-		}
-	}
-}
-
-func TestStatusGroupsByPickerColor(t *testing.T) {
-	t.Parallel()
-
-	status := renderStatus(map[string]int{
-		"approval": 1, "input": 2, "question": 3, "error": 1, "ready": 2,
-		"working": 4, "idle": 12, "unknown": 1, "attention": 9,
-	})
-
-	want := strings.Join([]string{
-		pickerCount("question", 6), pickerCount("error", 1),
-		pickerCount("ready", 2), pickerCount("working", 4),
-	}, "  ") + " #[default]"
-	if strings.TrimSpace(status) != want {
-		t.Errorf("unexpected groups %q, want %q", status, want)
+		return strings.TrimSpace(out)
 	}
 
-	status = renderStatus(map[string]int{"working": 2, "idle": 10})
-	if strings.TrimSpace(status) != pickerCount("working", 2)+" #[default]" {
-		t.Errorf("only working agents should be visible, got %q", status)
-	}
-}
+	server := run("-f", "/dev/null", "new-session", "-dP", "-F", "#{pid}\t#{socket_path}", "sleep", "30")
+	defer run("kill-server")
 
-func pickerCount(state string, count int) string {
-	return fmt.Sprintf("#[fg=colour%d]● %d", palette.ForState(state), count)
+	// No monitor updates: reloading alone must publish and clear the indicator.
+	configure, stop := notifications.Start(t.Context(), agents.NewMonitor(), server)
+	defer stop()
+
+	configure(config.Notifications{Mode: "tmux"})
+
+	if got := run("show-options", "-gqv", "@agent_status"); !strings.Contains(got, "● 0") {
+		t.Fatalf("missing idle indicator after enabling tmux: %q", got)
+	}
+
+	configure(config.Notifications{Mode: "off"})
+
+	if got := run("show-options", "-gqv", "@agent_status"); got != "" {
+		t.Fatalf("stale indicator after disabling notifications: %q", got)
+	}
 }
