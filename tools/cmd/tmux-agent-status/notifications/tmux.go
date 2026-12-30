@@ -6,27 +6,26 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/palette"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
-// Group by the picker colors in ui/agents/view.go. A working agent with
-// a pending question appears only in yellow, just as it does in the list.
 func renderStatus(counts map[string]int) string {
 	var status strings.Builder
 
-	add := func(color string, count int) {
+	for _, group := range palette.Active {
+		count := 0
+		for _, state := range group.States {
+			count += counts[state]
+		}
+
 		if count > 0 {
-			fmt.Fprintf(&status, " #[fg=%s]● %d ", color, count)
+			fmt.Fprintf(&status, " #[fg=colour%d]● %d ", group.Color, count)
 		}
 	}
 
-	add("yellow", counts["approval"]+counts["input"]+counts["question"])
-	add("red", counts["error"])
-	add("green", counts["ready"])
-	add("cyan", counts["working"])
-
 	if status.Len() == 0 {
-		return " #[fg=brightblack]● 0 #[default]"
+		fmt.Fprintf(&status, " #[fg=colour%d]● 0 ", palette.Muted)
 	}
 
 	status.WriteString("#[default]")
