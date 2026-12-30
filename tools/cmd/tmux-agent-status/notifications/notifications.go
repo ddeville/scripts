@@ -1,4 +1,4 @@
-// Package notifications delivers desktop alerts from the shared monitor.
+// Package notifications delivers desktop alerts and the tmux status indicator.
 package notifications
 
 import (
@@ -11,18 +11,26 @@ import (
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/notifications/desktop"
 )
 
-// Start follows the shared monitor. Re-enabling alerts uses the latest
-// snapshot as a baseline so existing requests don't trigger notifications.
+// Start follows the shared monitor. Configuration changes reuse its latest
+// snapshot so switching outputs doesn't restart agents or replay desktop alerts.
 func Start(ctx context.Context, monitor *agents.Monitor, server string) (configure func(config.Notifications), stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 
 	var (
-		mu      sync.Mutex
-		enabled bool
-		current []agents.Agent
+		mu       sync.Mutex
+		settings config.Notifications
+		current  agents.Snapshot
 	)
 
 	updateDesktop, stopDesktop := desktop.Start(ctx, server)
+	bar := statusBar{server: server}
+
+	// Called under mu by the monitor loop and config reloads.
+	apply := func() {
+		targets, status := outputs(settings, current)
+		updateDesktop(targets)
+		bar.set(ctx, status)
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -38,12 +46,9 @@ func Start(ctx context.Context, monitor *agents.Monitor, server string) (configu
 			after = data.At
 
 			mu.Lock()
+			current = data
 
-			current = data.Agents
-			if enabled {
-				updateDesktop(current)
-			}
-
+			apply()
 			mu.Unlock()
 		}
 	}()
@@ -56,12 +61,9 @@ func Start(ctx context.Context, monitor *agents.Monitor, server string) (configu
 			return
 		}
 
-		enabled = next.Mode == "desktop"
-		if enabled {
-			updateDesktop(current)
-		} else {
-			updateDesktop(nil)
-		}
+		settings = next
+
+		apply()
 	}
 
 	stop = func() {
@@ -71,7 +73,20 @@ func Start(ctx context.Context, monitor *agents.Monitor, server string) (configu
 
 		<-done
 		stopDesktop()
+		bar.set(context.WithoutCancel(ctx), "")
 	}
 
 	return configure, stop
+}
+
+func outputs(settings config.Notifications, data agents.Snapshot) (targets []agents.Agent, status string) {
+	if settings.Mode == "desktop" || settings.Mode == "both" {
+		targets = data.Agents
+	}
+
+	if settings.Mode == "tmux" || settings.Mode == "both" {
+		status = renderStatus(data.Counts)
+	}
+
+	return targets, status
 }

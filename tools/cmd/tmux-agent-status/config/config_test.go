@@ -30,10 +30,11 @@ func TestLoadNotificationMode(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	check("desktop")
-	writeConfig(t, xdg, "mode: off")
-	check("off")
-	writeConfig(t, xdg, "mode: desktop")
-	check("desktop")
+
+	for _, mode := range []string{"tmux", "both", "off", "desktop"} {
+		writeConfig(t, xdg, "mode: "+mode)
+		check(mode)
+	}
 }
 
 func TestRejectInvalidSettings(t *testing.T) {
