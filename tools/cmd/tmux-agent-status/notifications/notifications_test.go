@@ -2,11 +2,13 @@
 package notifications
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/config"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/palette"
 )
 
 func TestNotificationModes(t *testing.T) {
@@ -29,7 +31,7 @@ func TestNotificationModes(t *testing.T) {
 			t.Errorf("%s: unexpected desktop targets %v or status %q", tc.mode, targets, status)
 		}
 
-		if tc.bar && (strings.Count(status, "●") != 1 || !strings.Contains(status, "#[fg=brightblack]● 0")) {
+		if tc.bar && strings.TrimSpace(status) != pickerCount("idle", 0)+" #[default]" {
 			t.Errorf("%s: expected one muted zero, got %q", tc.mode, status)
 		}
 	}
@@ -43,13 +45,20 @@ func TestStatusGroupsByPickerColor(t *testing.T) {
 		"working": 4, "idle": 12, "unknown": 1, "attention": 9,
 	})
 
-	const want = "#[fg=yellow]● 6  #[fg=red]● 1  #[fg=green]● 2  #[fg=cyan]● 4 #[default]"
+	want := strings.Join([]string{
+		pickerCount("question", 6), pickerCount("error", 1),
+		pickerCount("ready", 2), pickerCount("working", 4),
+	}, "  ") + " #[default]"
 	if strings.TrimSpace(status) != want {
 		t.Errorf("unexpected groups %q, want %q", status, want)
 	}
 
 	status = renderStatus(map[string]int{"working": 2, "idle": 10})
-	if strings.TrimSpace(status) != "#[fg=cyan]● 2 #[default]" {
+	if strings.TrimSpace(status) != pickerCount("working", 2)+" #[default]" {
 		t.Errorf("only working agents should be visible, got %q", status)
 	}
+}
+
+func pickerCount(state string, count int) string {
+	return fmt.Sprintf("#[fg=colour%d]● %d", palette.ForState(state), count)
 }

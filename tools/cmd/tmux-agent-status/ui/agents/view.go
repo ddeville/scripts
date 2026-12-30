@@ -10,28 +10,31 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	agentdata "github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/palette"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/ui/panel"
 	"github.com/ddeville/scripts/tools/internal/tui"
 )
 
 func stateStyle(state string) (lipgloss.Style, string, string) {
+	style := lipgloss.NewStyle().Foreground(palette.ForState(state))
+
 	switch state {
 	case "approval":
-		return tui.Yellow, "Approve", "Waiting for approval. Open the agent to approve or reject."
+		return style, "Approve", "Waiting for approval. Open the agent to approve or reject."
 	case "input":
-		return tui.Yellow, "Reply", "Waiting for your answer. Open the agent to reply."
+		return style, "Reply", "Waiting for your answer. Open the agent to reply."
 	case "question":
-		return tui.Yellow, "Working · Reply", "The agent is still working and has a question. Open the agent to reply."
+		return style, "Working · Reply", "The agent is still working and has a question. Open the agent to reply."
 	case "error":
-		return tui.Red, "Check error", "The agent reported an error. Open it to investigate."
+		return style, "Check error", "The agent reported an error. Open it to investigate."
 	case "ready":
-		return tui.Green, "Read result", "A completed result is waiting to be read."
+		return style, "Read result", "A completed result is waiting to be read."
 	case "working":
-		return tui.Cyan, "Working", "Working. Open the agent to follow progress or steer it."
+		return style, "Working", "Working. Open the agent to follow progress or steer it."
 	case "idle":
-		return tui.Muted, "Idle", "Idle. Open the agent to continue the conversation."
+		return style, "Idle", "Idle. Open the agent to continue the conversation."
 	default:
-		return tui.Muted, "Check status", "Status is unknown. Open the agent to check."
+		return style, "Check status", "Status is unknown. Open the agent to check."
 	}
 }
 
