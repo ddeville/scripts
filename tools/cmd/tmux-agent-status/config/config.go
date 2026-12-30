@@ -16,7 +16,7 @@ type Config struct {
 	Notifications Notifications `yaml:"notifications"`
 }
 
-// Notifications controls desktop alerts from the monitor.
+// Notifications selects which outputs receive changes from the monitor.
 type Notifications struct {
 	Mode string `yaml:"mode"`
 }
@@ -64,9 +64,9 @@ func Load() (Config, error) {
 	}
 
 	switch cfg.Notifications.Mode {
-	case "desktop", "off":
+	case "desktop", "tmux", "both", "off":
 		return cfg, nil
 	default:
-		return Config{}, fmt.Errorf("%w: %s: notifications.mode must be desktop or off (got %q)", os.ErrInvalid, path, cfg.Notifications.Mode)
+		return Config{}, fmt.Errorf("%w: %s: notifications.mode must be desktop, tmux, both, or off (got %q)", os.ErrInvalid, path, cfg.Notifications.Mode)
 	}
 }
