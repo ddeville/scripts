@@ -1,9 +1,10 @@
-// Package notifications delivers clickable desktop alerts from the shared monitor.
+// Package notifications delivers desktop alerts from the shared monitor.
 package notifications
 
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,15 +27,14 @@ type observation struct {
 
 type history map[string]observation
 
-// Start follows one shared monitor. Stop withdraws alerts and reaps any
-// pending click listeners before the daemon exits or is replaced.
+// Start follows one shared monitor. Stop withdraws outstanding alerts.
 func Start(ctx context.Context, monitor *agents.Monitor, server string) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 
 	var workers sync.WaitGroup
 
 	start := func(ctx context.Context, a agents.Agent) {
-		workers.Go(func() { notify(ctx, monitor, server, a) })
+		workers.Go(func() { notify(ctx, server, a) })
 	}
 
 	workers.Go(func() {
@@ -96,9 +96,8 @@ func (prev history) update(ctx context.Context, current []agents.Agent, start fu
 	return next
 }
 
-func notify(ctx context.Context, monitor *agents.Monitor, server string, a agents.Agent) {
-	client := desktopClient(ctx, server)
-	if client.name == "" || client.focused && client.pane == a.Panes[0] {
+func notify(ctx context.Context, server string, a agents.Agent) {
+	if !shouldNotify(ctx, server, a.Panes[0]) {
 		return
 	}
 
@@ -113,27 +112,44 @@ func notify(ctx context.Context, monitor *agents.Monitor, server string, a agent
 	}
 
 	// Dunst stacks identical notifications, including ones for different threads.
-	if !show(ctx, server, title, messages[a.State]+" · pane "+a.Panes[0]) {
-		return
-	}
+	show(ctx, title, messages[a.State]+" · pane "+a.Panes[0])
+}
 
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+func shouldNotify(ctx context.Context, server, pane string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	data, err := monitor.Next(ctx, time.Time{}, true)
-	if err != nil || !slices.ContainsFunc(data.Agents, func(current agents.Agent) bool {
-		return current.ID == a.ID && current.State == a.State && slices.Equal(current.Panes, a.Panes)
-	}) {
-		return
+	// I/e reads each client's own environment, even when SSH and desktop
+	// clients share a session. No client needs to be selected for delivery.
+	const local = "#{?#{I/e:SSH_CONNECTION},0,#{?#{I/e:SSH_TTY},0," + desktopFilter + "}}"
+
+	_, socket, _ := strings.Cut(server, "\t")
+
+	lines, err := tmux.RunOnSocket(ctx, socket, "-N", "list-clients", "-f", local, "-F", "#{pane_id}\t#{client_flags}")
+	if err != nil {
+		return false
 	}
 
-	client = desktopClient(ctx, server)
-	if client.name == "" {
-		return
+	return needsAttention(lines, pane)
+}
+
+func needsAttention(lines, pane string) bool {
+	attached := false
+
+	for line := range strings.Lines(lines) {
+		current, raw, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+
+		flags := strings.Split(raw, ",")
+		if slices.Contains(flags, "control-mode") || slices.Contains(flags, "read-only") {
+			continue
+		}
+
+		if current == pane && slices.Contains(flags, "focused") {
+			return false
+		}
+
+		attached = true
 	}
 
-	pane, err := data.ResolvePane(ctx, a.ID)
-	if err == nil && pane == a.Panes[0] && tmux.SwitchPane(ctx, pane, client.name) == nil {
-		activate(ctx, client.pid)
-	}
+	return attached
 }

@@ -1,4 +1,4 @@
-//nolint:testpackage // Exercise transitions and client selection without touching the desktop.
+//nolint:testpackage // Exercise transitions and focus suppression without touching the desktop.
 package notifications
 
 import (
@@ -53,7 +53,7 @@ func TestAlertLifetime(t *testing.T) {
 	update(local)
 
 	if !canceled[local.ID]() || !approval() {
-		t.Fatal("resolved and disconnected agents retained clickable alerts")
+		t.Fatal("resolved and disconnected agents retained alerts")
 	}
 
 	local.State = "idle"
@@ -67,18 +67,18 @@ func TestAlertLifetime(t *testing.T) {
 	}
 }
 
-func TestAmbiguousPaneRetiresClick(t *testing.T) {
+func TestAmbiguousPaneWithdrawsAlert(t *testing.T) {
 	t.Parallel()
 
 	var (
 		seen   history
-		clicks []context.Context
+		alerts []context.Context
 	)
 
 	update := func(state string, panes ...string) {
 		a := agents.Agent{ID: "thread", State: state, Panes: panes}
 		seen = seen.update(t.Context(), []agents.Agent{a}, func(ctx context.Context, _ agents.Agent) {
-			clicks = append(clicks, ctx)
+			alerts = append(alerts, ctx)
 		})
 	}
 
@@ -87,43 +87,30 @@ func TestAmbiguousPaneRetiresClick(t *testing.T) {
 	update("question", "%1", "%2")
 	update("question", "%2")
 
-	if len(clicks) != 1 || clicks[0].Err() == nil {
-		t.Fatal("an ambiguous target must cancel the click without replaying it on another pane")
+	if len(alerts) != 1 || alerts[0].Err() == nil {
+		t.Fatal("an ambiguous pane must withdraw the alert without replaying it on another pane")
 	}
 }
 
-func TestChooseDesktopClient(t *testing.T) {
+func TestFocusSuppression(t *testing.T) {
 	t.Parallel()
 
 	const (
-		other = "ssh\t42\t%1\tattached,focused\t99\n" +
-			"observer\t11\t%2\tattached,focused,read-only\t98\n" +
-			"control\t11\t%3\tattached,control-mode\t97\n"
-		local = "recent\t11\t%4\tattached\t12\nolder\t11\t%5\tattached\t11\n"
-		focus = "focused\t12\t%6\tattached,focused,UTF-8\t10\n"
+		observers = "%1\tattached,focused,read-only\n%1\tattached,control-mode\n"
+		other     = "%2\tattached,focused\n"
+		unfocused = "%1\tattached,UTF-8\n"
+		focused   = "%1\tattached,focused,UTF-8\n"
 	)
 
-	// 11 and 12 are attached through shells. The GUI application behind
-	// 12 was itself launched from another terminal. 42 has no GUI ancestor.
-	apps := applications{
-		parents: map[int]int{11: 20, 20: 100, 12: 21, 21: 200, 200: 100, 42: 22, 22: 1},
-		count:   map[int]int{100: 1, 200: 1},
-	}
-	pick := func(lines string) client {
-		return chooseClient(lines, apps.owner)
+	if needsAttention(observers, "%1") {
+		t.Fatal("observers alone should not trigger desktop alerts")
 	}
 
-	if got := pick(other); got.name != "" {
-		t.Fatalf("selected an ineligible client: %+v", got)
+	if !needsAttention(observers+other+unfocused, "%1") {
+		t.Fatal("only a focused interactive client on the agent pane should suppress the alert")
 	}
 
-	if got := pick(other + local); got.name != "recent" || got.focused || got.pid != 100 {
-		t.Fatalf("without focus, wanted the most recently active desktop client, got %+v", got)
-	}
-
-	for _, lines := range []string{other + local + focus, focus + local + other} {
-		if got := pick(lines); got.name != "focused" || got.pane != "%6" || !got.focused || got.pid != 200 {
-			t.Fatalf("expected the focused desktop client and its terminal, got %+v", got)
-		}
+	if needsAttention(other+focused, "%1") || needsAttention(focused+other, "%1") {
+		t.Fatal("a focused agent pane should suppress the alert regardless of client order")
 	}
 }
