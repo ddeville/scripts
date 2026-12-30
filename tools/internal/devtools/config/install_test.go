@@ -11,7 +11,49 @@ import (
 	"github.com/ddeville/scripts/tools/internal/devtools/config"
 	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 	"github.com/ddeville/scripts/tools/internal/devtools/install"
+	"github.com/ddeville/scripts/tools/internal/testgit"
 )
+
+func TestNvimFetchesAndCachesPinnedPlugin(t *testing.T) {
+	testgit.Isolate(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+
+	// Point a fresh workstation at a local upstream that has moved past the pin.
+	upstream := t.TempDir()
+	testgit.Run(t, upstream, "init", "--template=")
+	testgit.Run(t, upstream, "config", "--global", "url.file://"+upstream+".insteadOf", "https://github.com/folke/lazy.nvim.git")
+
+	for _, version := range []string{"pinned", "newer"} {
+		if err := os.WriteFile(filepath.Join(upstream, "init.lua"), []byte(version), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		testgit.Run(t, upstream, "add", "init.lua")
+		testgit.Run(t, upstream, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", version)
+	}
+
+	pin := testgit.Run(t, upstream, "rev-parse", "HEAD~1")
+	spec := catalogSpec(t, "nvim")
+	files := bundle.Files{
+		"lazy-lock.json":      {Data: []byte(`{"lazy.nvim":{"commit":"` + pin + `"}}`)},
+		"lua/config/lazy.lua": {Data: []byte(`return { 'folke/lazy.nvim' }`)},
+	}
+
+	apply(t, home, spec, files)
+	checkFile(t, home, ".config/nvim/.offline/lazy.nvim/init.lua", "pinned")
+
+	// A second devbox should get the same pinned files without contacting the upstream.
+	t.Setenv("GIT_ALLOW_PROTOCOL", "")
+
+	other := t.TempDir()
+	apply(t, other, spec, files)
+	checkFile(t, other, ".config/nvim/.offline/lazy.nvim/init.lua", "pinned")
+}
 
 func TestUnmanagedLink(t *testing.T) {
 	t.Parallel()
