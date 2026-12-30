@@ -1,5 +1,5 @@
 //nolint:testpackage // Exercise transitions and focus suppression without touching the desktop.
-package notifications
+package desktop
 
 import (
 	"context"
@@ -60,6 +60,14 @@ func TestAlertLifetime(t *testing.T) {
 	update(remote, local) // Reconnecting should not repeat the approval.
 	remote.State = "error"
 	update(remote, local)
+
+	update() // Disabling desktop alerts clears the current snapshot.
+
+	if !canceled[remote.ID]() {
+		t.Fatal("disabling desktop alerts should withdraw the pending error")
+	}
+
+	update(remote, local) // Re-enabling must not replay the error.
 
 	want := []string{"thread question", "box#thread approval", "thread input", "box#thread error"}
 	if !slices.Equal(sent, want) {
