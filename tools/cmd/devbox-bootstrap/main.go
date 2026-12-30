@@ -49,8 +49,8 @@ func command() *cobra.Command {
 var errIncomplete = errors.New("some installations need attention")
 
 type options struct {
-	profile, host          string
-	check, update, offline bool
+	profile, host string
+	check, update bool
 }
 
 func packageCommand(name, description string, opts options) *cobra.Command {
@@ -107,10 +107,6 @@ func packageCommand(name, description string, opts options) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&opts.profile, "profile", "", "select mode, tools and configs from devbox-bootstrap/<name>.yaml in the config directory")
 	cmd.Flags().StringVar(&opts.host, "host", "", "SSH destination (required for remote profiles)")
-
-	if name == "install" {
-		cmd.Flags().BoolVar(&opts.offline, "offline", false, "use only previously verified downloads in the local cache")
-	}
 
 	return cmd
 }
