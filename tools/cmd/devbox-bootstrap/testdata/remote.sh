@@ -17,7 +17,7 @@ cleanup() {
       ssh -S "$socket" -O exit fixture 2>/dev/null || :
     fi
   done
-  rm -r -- "$root"
+  rm -rf -- "$root"
   if [[ -n $container ]]; then
     docker stop -t 1 "$container" >/dev/null
   fi
@@ -148,4 +148,6 @@ reconnected() {
     jq -e --arg id "$thread" --arg prompt "$prompt" '.id == $id and .initial_prompt == $prompt' >/dev/null
 }
 wait_for reconnected
+trap - EXIT
+cleanup
 echo "Devbox integration passed"
