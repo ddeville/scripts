@@ -40,32 +40,6 @@ elif [ "$(uname)" = "Linux" ]; then
     sudo apt update
     sudo apt full-upgrade --option APT::Get::Always-Include-Phased-Updates=true --yes
     sudo apt autoremove
-
-    if [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
-      linuxbrew() {
-        sudo runuser -u linuxbrew -- env HOME=/home/linuxbrew /home/linuxbrew/.linuxbrew/bin/brew "$@"
-      }
-
-      brewfile="$(mktemp /tmp/bus-brewfile.XXXXXX)"
-      cp "$HOME/.config/homebrew/Brewfile.devbox" "$brewfile"
-      chmod 0644 "$brewfile"
-      trap 'rm -f "$brewfile"' EXIT
-
-      pushd /home/linuxbrew >/dev/null
-
-      linuxbrew update
-
-      echo -e "\033[34m==>\033[0m Installing from bundle..."
-      linuxbrew bundle install --file="$brewfile" --upgrade --force-cleanup
-
-      echo -e "\033[34m==>\033[0m Running brew upgrade..."
-      linuxbrew upgrade
-
-      echo -e "\033[34m==>\033[0m Running brew cleanup..."
-      linuxbrew cleanup --prune=3
-
-      popd >/dev/null
-    fi
   else
     echo "No known package manager"
     exit 1
