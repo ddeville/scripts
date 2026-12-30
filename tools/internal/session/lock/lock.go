@@ -1,5 +1,5 @@
-// Package sessionlock serializes tmux workspace creation and SSH management.
-package sessionlock
+// Package lock serializes tmux workspace creation, SSH management, and agent status startup.
+package lock
 
 import (
 	"context"

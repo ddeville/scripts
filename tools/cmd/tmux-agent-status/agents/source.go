@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/codex"
-	"github.com/ddeville/scripts/tools/internal/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
@@ -83,12 +83,12 @@ func (s source) query(ctx context.Context, probe bool, use func(*codex.Client, b
 	timer := time.AfterFunc(2*time.Second, cancel)
 	defer timer.Stop()
 
-	lock, err := sessionlock.Connection(ctx, master)
+	connLock, err := lock.Connection(ctx, master)
 	if err != nil {
 		return fmt.Errorf("lock SSH connection: %w", err)
 	}
 
-	release := sync.OnceFunc(func() { _ = lock.Close() })
+	release := sync.OnceFunc(func() { _ = connLock.Close() })
 	defer release()
 
 	command := shell.RemoteScript("exec codex app-server proxy")

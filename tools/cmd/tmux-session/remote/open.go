@@ -15,7 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/ddeville/scripts/tools/internal/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/tui"
@@ -79,7 +79,7 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 	defer cancel()
 
 	// Concurrent opens may resolve to the same workspace via different symlinks.
-	lookup, err := sessionlock.Host(ctx, host)
+	lookup, err := lock.Host(ctx, host)
 	if err != nil {
 		return tmux.Session{}, false, fmt.Errorf("lock workspace lookup: %w", err)
 	}

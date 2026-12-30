@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ddeville/scripts/tools/internal/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
@@ -23,12 +23,12 @@ type management struct {
 }
 
 func acquire(ctx context.Context, master sshmux.Master) (*management, error) {
-	lock, err := sessionlock.Connection(ctx, master)
+	connLock, err := lock.Connection(ctx, master)
 	if err != nil {
 		return nil, fmt.Errorf("lock SSH connection: %w", err)
 	}
 
-	return &management{master: master, lock: lock}, nil
+	return &management{master: master, lock: connLock}, nil
 }
 
 func (m *management) closeChannel() {

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/ddeville/scripts/tools/internal/session"
-	"github.com/ddeville/scripts/tools/internal/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
@@ -46,11 +46,11 @@ func Open(ctx context.Context, path, name string, bare bool) (tmux.Session, bool
 		name = filepath.Base(directory)
 	}
 
-	lock, err := sessionlock.Open(ctx)
+	openLock, err := lock.Open(ctx)
 	if err != nil {
 		return tmux.Session{}, false, fmt.Errorf("lock local workspace: %w", err)
 	}
-	defer func() { _ = lock.Close() }()
+	defer func() { _ = openLock.Close() }()
 
 	sessions, err := tmux.ListSessions(ctx)
 	if err != nil {

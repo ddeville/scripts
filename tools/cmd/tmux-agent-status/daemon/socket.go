@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/ddeville/scripts/tools/internal/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
@@ -43,11 +43,11 @@ func connect(ctx context.Context) (net.Conn, error) {
 		return conn, err
 	}
 
-	lock, err := sessionlock.AgentStatus(ctx)
+	startupLock, err := lock.AgentStatus(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("lock status startup: %w", err)
 	}
-	defer func() { _ = lock.Close() }()
+	defer func() { _ = startupLock.Close() }()
 
 	if conn, err := dial(); conn != nil || err != nil {
 		return conn, err

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ddeville/scripts/tools/internal/sessionlock"
+	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/zmx"
@@ -120,11 +120,11 @@ func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply 
 
 func createRemote(ctx context.Context, target *tmux.Session, role string, command ...string) error {
 	// Only allocating a session name and starting tmux require the local lock.
-	lock, err := sessionlock.Open(ctx)
+	openLock, err := lock.Open(ctx)
 	if err != nil {
 		return fmt.Errorf("lock session creation: %w", err)
 	}
-	defer func() { _ = lock.Close() }()
+	defer func() { _ = openLock.Close() }()
 
 	sessions, err := tmux.ListSessions(ctx)
 	if err != nil {
