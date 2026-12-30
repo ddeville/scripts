@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/ddeville/scripts/tools/internal/git"
-	"github.com/ddeville/scripts/tools/internal/testgit"
+	"github.com/ddeville/scripts/tools/internal/git/testgit"
 	"github.com/ddeville/scripts/tools/internal/worktree"
 )
 

@@ -11,7 +11,7 @@ import (
 	"github.com/ddeville/scripts/tools/internal/devtools/config"
 	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 	"github.com/ddeville/scripts/tools/internal/devtools/install"
-	"github.com/ddeville/scripts/tools/internal/testgit"
+	"github.com/ddeville/scripts/tools/internal/git/testgit"
 )
 
 func TestNvimFetchesAndCachesPinnedPlugin(t *testing.T) {
