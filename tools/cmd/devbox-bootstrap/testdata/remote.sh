@@ -44,7 +44,7 @@ ln -s "$(dirname "$PWD")" "$HOME/scripts"
 # Run sshd over a pipe. No exposed ports, host mounts or outbound network.
 container=$(docker run --rm -d --init --network none "$image" sleep 1800)
 ssh-keygen -q -t ed25519 -N '' -f "$root/key"
-docker exec -i -u dev "$container" sh -ec 'cd; umask 077; mkdir .ssh; cat >.ssh/authorized_keys' <"$root/key.pub"
+docker exec -i -u dev "$container" install -m 600 /dev/stdin /home/dev/.ssh/authorized_keys <"$root/key.pub"
 docker exec "$container" cat /etc/ssh/ssh_host_ed25519_key.pub | sed 's/^/fixture /' >"$root/known_hosts"
 cat >"$root/ssh_config" <<EOF
 Host fixture
