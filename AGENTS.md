@@ -7,7 +7,8 @@ This repository is a personal environment/tooling monorepo managed with stow-sty
 - `config/macos/` and `config/linux/`: platform-specific overrides.
 - `bin/common/.local/bin/`: cross-platform helper scripts.
 - `bin/macos/.local/bin/` and `bin/linux/.local/bin/`: OS-specific utilities.
-- `install/`: install entrypoints and package setup (`arch/`, `macos/`, `devbox/`, `Makefile`).
+- `install/`: install entrypoints and package setup (`arch/`, `macos/`, `Makefile`).
+- `tools/cmd/devbox-bootstrap/`: devbox provisioning with profiles in `config/common/.config/devbox-bootstrap/`.
 - `.github/workflows/`: CI for linters and secret scanning.
 
 ## Build, Test, and Development Commands
