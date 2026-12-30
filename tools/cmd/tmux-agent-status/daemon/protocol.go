@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/config"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/notifications"
 )
 
@@ -39,6 +40,7 @@ func clientHello() hello {
 type request struct {
 	Snapshot *snapshotRequest `json:"snapshot,omitempty"`
 	Detail   string           `json:"detail,omitempty"`
+	Reload   bool             `json:"reload,omitempty"`
 }
 
 type snapshotRequest struct {
@@ -49,12 +51,17 @@ type snapshotRequest struct {
 type response struct {
 	Snapshot *wireSnapshot   `json:"snapshot,omitempty"`
 	Detail   *agents.Details `json:"detail,omitempty"`
+	Reloaded bool            `json:"reloaded,omitempty"`
 	Error    string          `json:"error,omitempty"`
 }
 
 func (r response) matches(req request) bool {
 	if r.Error != "" {
-		return r.Snapshot == nil && r.Detail == nil
+		return r.Snapshot == nil && r.Detail == nil && !r.Reloaded
+	}
+
+	if req.Reload || r.Reloaded {
+		return req.Reload && r.Reloaded && r.Snapshot == nil && r.Detail == nil
 	}
 
 	if req.Snapshot != nil {
@@ -62,6 +69,16 @@ func (r response) matches(req request) bool {
 	}
 
 	return r.Snapshot == nil && r.Detail != nil && r.Detail.ID == req.Detail
+}
+
+// Reload applies the configuration without interrupting the monitor's connections.
+func Reload(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	_, err := send(ctx, request{Reload: true})
+
+	return err
 }
 
 // Snapshot reads the shared view, optionally waiting for a change since after.
@@ -199,8 +216,23 @@ func Serve(ctx context.Context, server string) error {
 
 	monitor := agents.NewMonitor()
 
-	stopNotifications := notifications.Start(ctx, monitor, server)
+	configure, stopNotifications := notifications.Start(ctx, monitor, server)
 	defer stopNotifications()
+
+	reload := func() error {
+		cfg, err := config.Load()
+		if err != nil {
+			return fmt.Errorf("reload config: %w", err)
+		}
+
+		configure(cfg.Notifications)
+
+		return nil
+	}
+
+	// A broken notification config must not disable the picker. The reload
+	// command in tmux.conf reports errors to the user.
+	_ = reload()
 
 	go func() {
 		defer cancel()
@@ -211,7 +243,7 @@ func Serve(ctx context.Context, server string) error {
 				return
 			}
 
-			go handle(ctx, conn, monitor, build, stop)
+			go handle(ctx, conn, monitor, build, stop, reload)
 		}
 	}()
 
@@ -222,7 +254,7 @@ func Serve(ctx context.Context, server string) error {
 	return nil
 }
 
-func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string, stop func()) {
+func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string, stop func(), reload func() error) {
 	defer func() { _ = conn.Close() }()
 
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -259,8 +291,14 @@ func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string,
 
 	err := decoder.Decode(&req)
 	switch {
-	case err != nil || (req.Snapshot != nil) == (req.Detail != ""):
-		reply.Error = "expected one snapshot or detail request"
+	case err != nil || !req.valid():
+		reply.Error = "expected one snapshot, detail, or reload request"
+	case req.Reload:
+		if err := reload(); err != nil {
+			reply.Error = err.Error()
+		} else {
+			reply.Reloaded = true
+		}
 	case req.Detail != "":
 		// Drop queued history requests when the selection changes.
 		go func() {
@@ -287,4 +325,12 @@ func handle(ctx context.Context, conn net.Conn, m *agents.Monitor, build string,
 	}
 
 	_ = encoder.Encode(reply) //nolint:errchkjson // A client can disconnect while waiting for a snapshot.
+}
+
+func (req request) valid() bool {
+	if req.Reload {
+		return req.Snapshot == nil && req.Detail == ""
+	}
+
+	return (req.Snapshot != nil) != (req.Detail != "")
 }

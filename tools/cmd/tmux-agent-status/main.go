@@ -98,6 +98,14 @@ func command() *cobra.Command {
 			return openThread(cmd.Context(), args[0])
 		},
 	}
+	reload := &cobra.Command{
+		Use:   "reload",
+		Short: "Start the monitor or reload tmux-agent-status/config.yaml",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return daemon.Reload(cmd.Context())
+		},
+	}
 	serve := &cobra.Command{
 		Use:    "serve SERVER",
 		Hidden: true,
@@ -106,7 +114,7 @@ func command() *cobra.Command {
 			return daemon.Serve(cmd.Context(), args[0])
 		},
 	}
-	root.AddCommand(picker, status, open, serve)
+	root.AddCommand(picker, status, open, reload, serve)
 
 	return root
 }
