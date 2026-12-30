@@ -50,7 +50,7 @@ func (c Spec) Version(r devtools.Receipt) (string, error) {
 }
 
 // Unpack extracts the bundle and records the files to check on subsequent runs.
-func (c Spec) Unpack(_ context.Context, _ devtools.Receipt, root *os.Root, src *os.File) error {
+func (c Spec) Unpack(_ devtools.Receipt, root *os.Root, src *os.File) error {
 	if err := root.MkdirAll(c.dir(), 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}

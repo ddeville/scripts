@@ -23,7 +23,7 @@ type Package interface {
 	ID() ID
 	Version(r devtools.Receipt) (string, error)
 	Layout() Layout
-	Unpack(ctx context.Context, r devtools.Receipt, root *os.Root, src *os.File) error
+	Unpack(r devtools.Receipt, root *os.Root, src *os.File) error
 	Verify(ctx context.Context, dir string) error
 }
 
@@ -158,7 +158,7 @@ func (i *Target) Install(ctx context.Context, r devtools.Receipt, artifact strin
 		}
 	}()
 
-	if err := unpack(ctx, i.pkg, r, artifact, dir); err != nil {
+	if err := unpack(i.pkg, r, artifact, dir); err != nil {
 		return err
 	}
 

@@ -3,7 +3,6 @@ package install
 import (
 	"archive/tar"
 	"compress/gzip"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +12,7 @@ import (
 	"github.com/ddeville/scripts/tools/internal/devtools"
 )
 
-func unpack(ctx context.Context, pkg Package, r devtools.Receipt, artifact, dir string) error {
+func unpack(pkg Package, r devtools.Receipt, artifact, dir string) error {
 	src, err := os.Open(artifact) // #nosec G304 -- The installer supplies a local cache or staging path.
 	if err != nil {
 		return fmt.Errorf("open artifact: %w", err)
@@ -26,7 +25,7 @@ func unpack(ctx context.Context, pkg Package, r devtools.Receipt, artifact, dir 
 	}
 	defer func() { _ = root.Close() }()
 
-	if err := pkg.Unpack(ctx, r, root, src); err != nil {
+	if err := pkg.Unpack(r, root, src); err != nil {
 		return fmt.Errorf("unpack %s: %w", pkg.ID().Name, err)
 	}
 

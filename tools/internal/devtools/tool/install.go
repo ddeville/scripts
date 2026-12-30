@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/ulikunitz/xz"
 
 	"github.com/ddeville/scripts/tools/internal/devtools"
 	"github.com/ddeville/scripts/tools/internal/devtools/install"
@@ -30,7 +31,7 @@ func (t Spec) Layout() install.Layout {
 }
 
 // Unpack extracts a raw executable or the selected files from its release archive.
-func (t Spec) Unpack(ctx context.Context, r devtools.Receipt, root *os.Root, src *os.File) error {
+func (t Spec) Unpack(r devtools.Receipt, root *os.Root, src *os.File) error {
 	extract := func(h *tar.Header, data io.Reader) error {
 		name, ok := t.installPath(h.Name)
 		if !ok {
@@ -47,23 +48,13 @@ func (t Spec) Unpack(ctx context.Context, r devtools.Receipt, root *os.Root, src
 			return fmt.Errorf("extract %s: %w", asset, err)
 		}
 	case strings.HasSuffix(asset, ".tar.xz"):
-		cmd := exec.CommandContext(ctx, "xz", "-dc")
-		cmd.Stdin = src
-
-		stream, err := cmd.StdoutPipe()
+		stream, err := xz.NewReader(src)
 		if err != nil {
 			return fmt.Errorf("open xz stream: %w", err)
 		}
 
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("start xz: %w", err)
-		}
-
-		err = install.ExtractTar(stream, extract)
-		_ = stream.Close()
-
-		if waitErr := cmd.Wait(); err != nil || waitErr != nil {
-			return fmt.Errorf("extract tar.xz: %w", errors.Join(err, waitErr))
+		if err := install.ExtractTar(stream, extract); err != nil {
+			return fmt.Errorf("extract %s: %w", asset, err)
 		}
 
 	default:
