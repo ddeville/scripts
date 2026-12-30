@@ -10,6 +10,13 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+const desktopFilter = "#{?#{I/e:WAYLAND_DISPLAY},1,#{?#{I/e:DISPLAY},1,0}}"
+
+func selectClient(_ context.Context, lines string) client {
+	// A local display is sufficient for delivery, regardless of compositor.
+	return chooseClient(lines, func(pid int) int { return pid })
+}
+
 // A private connection scopes the signal subscription to this alert's lifetime.
 func show(ctx context.Context, _, title, body string) bool {
 	const (
@@ -73,14 +80,30 @@ func show(ctx context.Context, _, title, body string) bool {
 	}
 }
 
-func activate(ctx context.Context, pid int) {
-	dispatch := fmt.Sprintf(`hl.dsp.focus({ window = "pid:%d" })`, pid)
-
+func hyprctl(ctx context.Context, args ...string) *exec.Cmd {
 	// An SSH-started tmux server may predate the desktop session.
-	args := []string{"dispatch", dispatch}
 	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") == "" {
 		args = append([]string{"-i", "0"}, args...)
 	}
 
-	_ = exec.CommandContext(ctx, "hyprctl", args...).Run() // #nosec G204 -- Only the numeric Ghostty PID enters the dispatcher.
+	return exec.CommandContext(ctx, "hyprctl", args...) // #nosec G204 -- Only fixed arguments and a numeric PID enter the dispatcher.
+}
+
+func activate(ctx context.Context, clientPID int) {
+	windows, err := hyprctl(ctx, "-j", "clients").Output()
+	if err != nil {
+		return
+	}
+
+	// Several terminal windows can share one PID. Keep the tmux switch but
+	// skip the focus request when Hyprland could raise the wrong window.
+	apps := desktopApps(windows)
+
+	pid := apps.owner(clientPID)
+	if apps.count[pid] != 1 {
+		return
+	}
+
+	dispatch := fmt.Sprintf(`hl.dsp.focus({ window = "pid:%d" })`, pid)
+	_ = hyprctl(ctx, "dispatch", dispatch).Run()
 }

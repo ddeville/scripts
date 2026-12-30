@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,44 +25,72 @@ func desktopClient(ctx context.Context, server string) client {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	const format = "#{client_name}\t#{client_pid}\t#{pane_id}\t#{client_flags}\t#{client_activity}"
+	// I/e reads each attached client's environment. A session may contain
+	// variables from a different client, even one that has since detached.
+	const (
+		local  = "#{?#{I/e:SSH_CONNECTION},0,#{?#{I/e:SSH_TTY},0," + desktopFilter + "}}"
+		format = "#{client_name}\t#{client_pid}\t#{pane_id}\t#{client_flags}\t#{client_activity}"
+	)
 
 	pid, socket, _ := strings.Cut(server, "\t")
 
-	output, err := tmux.RunOnSocket(ctx, socket, "-N", "display-message", "-p", "#{pid}", ";", "list-clients", "-F", format)
+	output, err := tmux.RunOnSocket(ctx, socket, "-N", "display-message", "-p", "#{pid}", ";", "list-clients", "-f", local, "-F", format)
 	if err != nil {
 		return client{}
 	}
 
 	current, lines, _ := strings.Cut(output, "\n")
-	if current != pid {
+	if current != pid || lines == "" {
 		return client{}
 	}
 
-	// SSH can forward TERM, and the daemon can itself have started over SSH.
-	// Only a client descended from a local Ghostty can receive a desktop click.
-	processes, err := ps.Processes()
-	if err != nil {
-		return client{}
-	}
-
-	byPID := make(map[int]ps.Process, len(processes))
-	for _, p := range processes {
-		byPID[p.Pid()] = p
-	}
-
-	return chooseClient(lines, func(pid int) int {
-		for p := byPID[pid]; p != nil && p.Pid() > 1; p = byPID[p.PPid()] {
-			if strings.EqualFold(p.Executable(), "ghostty") {
-				return p.Pid()
-			}
-		}
-
-		return 0
-	})
+	return selectClient(ctx, lines)
 }
 
-func chooseClient(lines string, terminalPID func(int) int) client {
+type applications struct {
+	parents map[int]int
+	count   map[int]int
+}
+
+func desktopApps(data []byte) applications {
+	var apps []struct {
+		PID int `json:"pid"`
+	}
+
+	if err := json.Unmarshal(data, &apps); err != nil {
+		return applications{}
+	}
+
+	processes, err := ps.Processes()
+	if err != nil {
+		return applications{}
+	}
+
+	parents := make(map[int]int, len(processes))
+	for _, p := range processes {
+		parents[p.Pid()] = p.PPid()
+	}
+
+	count := make(map[int]int, len(apps))
+	for _, app := range apps {
+		count[app.PID]++
+	}
+
+	return applications{parents: parents, count: count}
+}
+
+// owner finds the closest GUI ancestor, skipping shells and terminal wrappers.
+func (apps applications) owner(pid int) int {
+	for ; pid > 1; pid = apps.parents[pid] {
+		if apps.count[pid] > 0 {
+			return pid
+		}
+	}
+
+	return 0
+}
+
+func chooseClient(lines string, targetPID func(int) int) client {
 	var best client
 
 	for line := range strings.Lines(lines) {
@@ -77,8 +106,8 @@ func chooseClient(lines string, terminalPID func(int) int) client {
 
 		pid, _ := strconv.Atoi(fields[1])
 
-		terminal := terminalPID(pid)
-		if terminal == 0 {
+		target := targetPID(pid)
+		if target == 0 {
 			continue
 		}
 
@@ -86,7 +115,7 @@ func chooseClient(lines string, terminalPID func(int) int) client {
 
 		active, _ := strconv.ParseInt(fields[4], 10, 64)
 		if best.name == "" || focused && !best.focused || focused == best.focused && active > best.active {
-			best = client{name: fields[0], pane: fields[2], pid: terminal, focused: focused, active: active}
+			best = client{name: fields[0], pane: fields[2], pid: target, focused: focused, active: active}
 		}
 	}
 

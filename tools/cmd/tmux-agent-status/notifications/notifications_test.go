@@ -103,16 +103,21 @@ func TestChooseDesktopClient(t *testing.T) {
 		focus = "focused\t12\t%6\tattached,focused,UTF-8\t10\n"
 	)
 
-	terminal := map[int]int{11: 100, 12: 200}
+	// 11 and 12 are attached through shells. The GUI application behind
+	// 12 was itself launched from another terminal. 42 has no GUI ancestor.
+	apps := applications{
+		parents: map[int]int{11: 20, 20: 100, 12: 21, 21: 200, 200: 100, 42: 22, 22: 1},
+		count:   map[int]int{100: 1, 200: 1},
+	}
 	pick := func(lines string) client {
-		return chooseClient(lines, func(pid int) int { return terminal[pid] })
+		return chooseClient(lines, apps.owner)
 	}
 
 	if got := pick(other); got.name != "" {
 		t.Fatalf("selected an ineligible client: %+v", got)
 	}
 
-	if got := pick(other + local); got.name != "recent" || got.focused {
+	if got := pick(other + local); got.name != "recent" || got.focused || got.pid != 100 {
 		t.Fatalf("without focus, wanted the most recently active desktop client, got %+v", got)
 	}
 
