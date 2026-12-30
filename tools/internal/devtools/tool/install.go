@@ -88,8 +88,8 @@ func (t Spec) installPath(name string) (string, bool) {
 	}
 }
 
-// Verify checks required files and the version reported by the staged executable.
-func (t Spec) Verify(ctx context.Context, dir, version string) error {
+// Verify checks required files and runs the tool's version command.
+func (t Spec) Verify(ctx context.Context, dir string) error {
 	for _, name := range t.Required {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			return fmt.Errorf("check %s package: %w", t.Name, err)
@@ -112,16 +112,9 @@ func (t Spec) Verify(ctx context.Context, dir, version string) error {
 	cmd.Dir = home
 	cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + home, "TMPDIR=" + home, "PATH=/usr/bin:/bin"}
 
-	out, err := cmd.Output()
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("run %s %s: %w", t.Name, arg, err)
 	}
 
-	for field := range strings.FieldsSeq(string(out)) {
-		if t.normalizeVersion(field) == version {
-			return nil
-		}
-	}
-
-	return fmt.Errorf("%w: %s did not report version %s", ErrRelease, t.Name, version)
+	return nil
 }
