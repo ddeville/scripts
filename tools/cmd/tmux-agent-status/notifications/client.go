@@ -1,0 +1,94 @@
+package notifications
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mitchellh/go-ps"
+
+	"github.com/ddeville/scripts/tools/internal/tmux"
+)
+
+type client struct {
+	name    string
+	pane    string
+	pid     int
+	focused bool
+	active  int64
+}
+
+func desktopClient(ctx context.Context, server string) client {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	const format = "#{client_name}\t#{client_pid}\t#{pane_id}\t#{client_flags}\t#{client_activity}"
+
+	pid, socket, _ := strings.Cut(server, "\t")
+
+	output, err := tmux.RunOnSocket(ctx, socket, "-N", "display-message", "-p", "#{pid}", ";", "list-clients", "-F", format)
+	if err != nil {
+		return client{}
+	}
+
+	current, lines, _ := strings.Cut(output, "\n")
+	if current != pid {
+		return client{}
+	}
+
+	// SSH can forward TERM, and the daemon can itself have started over SSH.
+	// Only a client descended from a local Ghostty can receive a desktop click.
+	processes, err := ps.Processes()
+	if err != nil {
+		return client{}
+	}
+
+	byPID := make(map[int]ps.Process, len(processes))
+	for _, p := range processes {
+		byPID[p.Pid()] = p
+	}
+
+	return chooseClient(lines, func(pid int) int {
+		for p := byPID[pid]; p != nil && p.Pid() > 1; p = byPID[p.PPid()] {
+			if strings.EqualFold(p.Executable(), "ghostty") {
+				return p.Pid()
+			}
+		}
+
+		return 0
+	})
+}
+
+func chooseClient(lines string, terminalPID func(int) int) client {
+	var best client
+
+	for line := range strings.Lines(lines) {
+		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		if len(fields) != 5 {
+			continue
+		}
+
+		flags := strings.Split(fields[3], ",")
+		if slices.Contains(flags, "control-mode") || slices.Contains(flags, "read-only") {
+			continue
+		}
+
+		pid, _ := strconv.Atoi(fields[1])
+
+		terminal := terminalPID(pid)
+		if terminal == 0 {
+			continue
+		}
+
+		focused := slices.Contains(flags, "focused")
+
+		active, _ := strconv.ParseInt(fields[4], 10, 64)
+		if best.name == "" || focused && !best.focused || focused == best.focused && active > best.active {
+			best = client{name: fields[0], pane: fields[2], pid: terminal, focused: focused, active: active}
+		}
+	}
+
+	return best
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
+	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/notifications"
 )
 
 var (
@@ -197,6 +198,9 @@ func Serve(ctx context.Context, server string) error {
 	}
 
 	monitor := agents.NewMonitor()
+
+	stopNotifications := notifications.Start(ctx, monitor, server)
+	defer stopNotifications()
 
 	go func() {
 		defer cancel()
