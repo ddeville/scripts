@@ -174,7 +174,7 @@ func (i *installer) runProfile(cmd *cobra.Command, target arch.Names, p profile,
 		if len(p.Bin.Commands) > 0 {
 			source := config.Bin().Source()
 
-			configs[source], err = p.Bin.build(ctx, i.home, target.Go, configs[source])
+			configs[source], err = p.Bin.addCommands(ctx, i.home, target.Go, configs[source])
 			if err != nil {
 				return err
 			}

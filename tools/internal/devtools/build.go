@@ -8,8 +8,9 @@ import (
 	"path/filepath"
 )
 
-// Build compiles a Linux executable from the workstation's tools checkout.
-func Build(ctx context.Context, home, goarch, pkg string) ([]byte, error) {
+// Build opens a Linux executable compiled from the workstation's tools checkout.
+// On Linux and macOS the file stays readable after cleanup until the caller closes it.
+func Build(ctx context.Context, home, goarch, pkg string) (*os.File, error) {
 	dir, err := os.MkdirTemp("", "devbox-bootstrap-*")
 	if err != nil {
 		return nil, fmt.Errorf("create build directory: %w", err)
@@ -32,10 +33,10 @@ func Build(ctx context.Context, home, goarch, pkg string) ([]byte, error) {
 		return nil, fmt.Errorf("build %s in %s: %w", pkg, cmd.Dir, err)
 	}
 
-	data, err := os.ReadFile(path) // #nosec G304 -- Built in our private directory.
+	binary, err := os.Open(path) // #nosec G304 -- Built in our private directory.
 	if err != nil {
-		return nil, fmt.Errorf("read built %s: %w", pkg, err)
+		return nil, fmt.Errorf("open built %s: %w", pkg, err)
 	}
 
-	return data, nil
+	return binary, nil
 }

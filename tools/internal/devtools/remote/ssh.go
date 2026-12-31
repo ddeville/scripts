@@ -83,16 +83,22 @@ func Run(ctx context.Context, home, host string, use func(*Client, arch.Names) e
 }
 
 func sendHelper(ctx context.Context, home, goarch string, dst io.Writer) error {
-	data, err := devtools.Build(ctx, home, goarch, "./internal/devtools/remote/helper")
+	helper, err := devtools.Build(ctx, home, goarch, "./internal/devtools/remote/helper")
 	if err != nil {
 		return fmt.Errorf("prepare remote installer: %w", err)
 	}
+	defer func() { _ = helper.Close() }()
 
-	if _, err := fmt.Fprintf(dst, "%d\n", len(data)); err != nil {
+	info, err := helper.Stat()
+	if err != nil {
+		return fmt.Errorf("stat remote installer: %w", err)
+	}
+
+	if _, err := fmt.Fprintf(dst, "%d\n", info.Size()); err != nil {
 		return fmt.Errorf("send installer size: %w", err)
 	}
 
-	if _, err := dst.Write(data); err != nil {
+	if _, err := io.CopyN(dst, helper, info.Size()); err != nil {
 		return fmt.Errorf("send installer: %w", err)
 	}
 

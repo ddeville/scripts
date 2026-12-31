@@ -34,7 +34,7 @@ func (b binProfile) selected() bool {
 	return b.Scripts || len(b.Commands) > 0
 }
 
-func (b binProfile) build(ctx context.Context, home, goarch string, files bundle.Files) (bundle.Files, error) {
+func (b binProfile) addCommands(ctx context.Context, home, goarch string, files bundle.Files) (bundle.Files, error) {
 	if files == nil {
 		files = make(bundle.Files)
 	}
@@ -49,12 +49,12 @@ func (b binProfile) build(ctx context.Context, home, goarch string, files bundle
 			return nil, fmt.Errorf("%w: command %q conflicts with a bundled script", os.ErrExist, name)
 		}
 
-		data, err := devtools.Build(ctx, home, goarch, "./cmd/"+name)
-		if err != nil {
-			return nil, fmt.Errorf("prepare bin bundle: %w", err)
+		files[path] = bundle.File{
+			Executable: true,
+			Open: func() (*os.File, error) {
+				return devtools.Build(ctx, home, goarch, "./cmd/"+name)
+			},
 		}
-
-		files[path] = bundle.File{Data: data, Executable: true}
 	}
 
 	return files, nil
