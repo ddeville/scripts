@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/codex"
-	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 var states = []string{"approval", "input", "question", "error", "ready", "working", "idle", "unknown"}
@@ -204,7 +203,7 @@ func combine(results []Snapshot, failures []error) Snapshot {
 	return data
 }
 
-func (data *Snapshot) readAgents(ctx context.Context, client *codex.Client, host string, panes []tmux.Pane) error {
+func (data *Snapshot) readAgents(ctx context.Context, client *codex.Client, host string, panes []agentPane) error {
 	ids, err := client.LoadedIDs(ctx)
 	if err != nil {
 		return fmt.Errorf("list loaded threads: %w", err)
@@ -218,8 +217,8 @@ func (data *Snapshot) readAgents(ctx context.Context, client *codex.Client, host
 	sessions := make(map[string]int, len(panes))
 
 	for _, pane := range panes {
-		if number, ok := sessions[pane.ID]; !ok || pane.SessionNumber < number {
-			sessions[pane.ID] = pane.SessionNumber
+		if number, ok := sessions[pane.id]; !ok || pane.sessionNumber < number {
+			sessions[pane.id] = pane.sessionNumber
 		}
 	}
 

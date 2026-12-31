@@ -16,14 +16,14 @@ func TestMatchPanesDoesNotGuess(t *testing.T) {
 	collision := "12345678-1234-1234-1234-123450000001"
 	unique := "87654321-1234-1234-1234-123450000000"
 	ids := []string{first, collision, unique}
-	panes := []tmux.Pane{
+	panes := agentPanes([]tmux.Pane{
 		{ID: "%1", Command: "codex", Title: "project | " + first},
 		{ID: "%2", Command: "codex", Title: first},
 		{ID: "%3", Command: "codex", Title: "12345678-1234-1234-1234-12345..."},
 		{ID: "%4", Command: "codex", Title: "87654321-1234-1234-1234-12345..."},
 		{ID: "%5", Command: "fish", Title: unique},
 		{ID: "%6", Command: "codex", Title: unique[:8]},
-	}
+	})
 
 	want := map[string][]string{first: {"%1", "%2"}, unique: {"%4"}}
 	if got := matchPanes(ids, panes); !reflect.DeepEqual(got, want) {
@@ -46,17 +46,17 @@ func TestPanesMatchOnlyTheirOwnDaemon(t *testing.T) {
 	// only on the first host, and the manually started shell is linked twice.
 	ids := []string{id, other, host + "#" + id, "box#" + id, "box#" + other}
 	remote := tmux.Pane{ID: "%2", Command: "ssh", Title: short, Host: host, Connection: "first", Terminal: terminal}
-	panes := []tmux.Pane{
-		{ID: "%1", Command: "codex", Title: id, CodexRemoteHost: "stale"},
+	panes := agentPanes([]tmux.Pane{
+		{ID: "%1", Command: "codex", Title: id, Marker: "stale"},
 		remote, remote,
-		{ID: "%3", Command: "codex-remote", Title: short, CodexRemoteHost: "box"},
+		{ID: "%3", Command: "codex-remote", Title: short, Marker: "box"},
 		{ID: "%4", Command: "ssh", Title: id},
 		{ID: "%5", Command: "ssh", Title: id, Host: host, Connection: "third", Terminal: terminal, Dead: true},
 		{ID: "%6", Command: "ssh", Title: id, Host: "unknown", Connection: "invalid"},
 		{ID: "%7", Command: "ssh", Title: other, Host: host, Connection: "another-workspace", Terminal: "tm-abcdef1234567890abcd.codex-BBBBBBBBBBBBB"},
-		{ID: "%8", Command: "codex-remote", Title: short, CodexRemoteHost: host},
+		{ID: "%8", Command: "codex-remote", Title: short, Marker: host},
 		{ID: "%9", Command: "codex-remote", Title: id},
-	}
+	})
 
 	want := map[string][]string{id: {"%1"}, host + "#" + id: {"%2", "%8"}}
 	if got := matchPanes(ids, panes); !reflect.DeepEqual(got, want) {
@@ -68,7 +68,7 @@ func TestPanesMatchOnlyTheirOwnDaemon(t *testing.T) {
 
 	for server, group := range sources(panes) {
 		for _, pane := range group {
-			queries[pane.ID] = server
+			queries[pane.id] = server
 		}
 	}
 
