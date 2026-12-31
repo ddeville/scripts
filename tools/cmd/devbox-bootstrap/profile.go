@@ -1,28 +1,67 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/ddeville/scripts/tools/internal/devtools"
 	"github.com/ddeville/scripts/tools/internal/devtools/config"
+	"github.com/ddeville/scripts/tools/internal/devtools/config/bundle"
 )
 
 type profile struct {
-	Mode    string   `yaml:"mode"`
-	Tools   []string `yaml:"tools"`
-	Configs []string `yaml:"configs"`
-	Bin     bool     `yaml:"bin"`
+	Mode    string     `yaml:"mode"`
+	Tools   []string   `yaml:"tools"`
+	Configs []string   `yaml:"configs"`
+	Bin     binProfile `yaml:"bin"`
+}
+
+type binProfile struct {
+	Scripts  bool     `yaml:"scripts"`
+	Commands []string `yaml:"commands"`
+}
+
+func (b binProfile) selected() bool {
+	return b.Scripts || len(b.Commands) > 0
+}
+
+func (b binProfile) build(ctx context.Context, home, goarch string, files bundle.Files) (bundle.Files, error) {
+	if files == nil {
+		files = make(bundle.Files)
+	}
+
+	for index, name := range b.Commands {
+		if slices.Contains(b.Commands[:index], name) {
+			continue
+		}
+
+		path := "bin/" + name
+		if _, exists := files[path]; exists {
+			return nil, fmt.Errorf("%w: command %q conflicts with a bundled script", os.ErrExist, name)
+		}
+
+		data, err := devtools.Build(ctx, home, goarch, "./cmd/"+name)
+		if err != nil {
+			return nil, fmt.Errorf("prepare bin bundle: %w", err)
+		}
+
+		files[path] = bundle.File{Data: data, Executable: true}
+	}
+
+	return files, nil
 }
 
 func (p profile) empty() bool {
-	return len(p.Tools) == 0 && len(p.Configs) == 0 && !p.Bin
+	return len(p.Tools) == 0 && len(p.Configs) == 0 && !p.Bin.selected()
 }
 
 var (
@@ -112,11 +151,17 @@ func loadProfile(home, name string, knownTools []string) (profile, error) {
 
 	for _, name := range p.Configs {
 		if name == "bin" {
-			return profile{}, fmt.Errorf("%w: use bin: true instead of listing bin under configs in %s", errProfile, path)
+			return profile{}, fmt.Errorf("%w: use the top-level bin section instead of listing bin under configs in %s", errProfile, path)
 		}
 
 		if !config.ValidName(name) {
 			return profile{}, fmt.Errorf("%w: invalid config name %q in %s", errProfile, name, path)
+		}
+	}
+
+	for _, name := range p.Bin.Commands {
+		if !config.ValidName(name) || strings.Contains(name, "...") {
+			return profile{}, fmt.Errorf("%w: invalid command name %q in %s", errProfile, name, path)
 		}
 	}
 

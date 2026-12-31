@@ -13,5 +13,10 @@ configs:
   - codex
   - fish
   - nvim
+  - readline
   - ripgrep
-bin: true
+bin:
+  scripts: true
+  # Build these tools/cmd packages on the workstation for the devbox CPU.
+  commands:
+    - worktree

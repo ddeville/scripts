@@ -76,9 +76,9 @@ bootstrap() { devbox-bootstrap "$1" --profile remote --host fixture; }
 echo "Provisioning the offline devbox"
 bootstrap install
 bootstrap check >/dev/null
-before=$(ssh fixture 'readlink -f .local/bin/codex .config/nvim')
+before=$(ssh fixture 'readlink -f .local/bin/codex .config/nvim .local/bin/worktree')
 bootstrap install >/dev/null
-[[ $(ssh fixture 'readlink -f .local/bin/codex .config/nvim') == "$before" ]]
+[[ $(ssh fixture 'readlink -f .local/bin/codex .config/nvim .local/bin/worktree') == "$before" ]]
 
 echo "Repairing a missing managed link"
 ssh fixture 'unlink .config/ripgrep'
@@ -96,7 +96,10 @@ test -L .config/ripgrep
 .local/bin/fish -c '
     test "$LOCAL_SETTING" = preserved
     and test "$EDITOR" = nvim
+    and test -r "$INPUTRC"
     and test (command -s g) = "$HOME/.local/bin/g"
+    and wt list --json >/dev/null
+    and not command -q tmux-session
 '
 .local/bin/nvim --headless \
   +'lua if vim.v.errmsg == "" and vim.g.nvim_offline and require("lazy").stats().loaded > 1 then vim.cmd("qa!") end' \
