@@ -1,9 +1,9 @@
 #!/bin/bash
 
-if [[ -z $SSH_TTY ]]; then
+if [[ -n $SSH_TTY ]]; then
+  # Send OSC 52 to the current terminal, which may be a reattached zmx session.
+  encoded=$(base64 -w 0) || exit 1
+  printf '\033]52;c;%s\a' "$encoded" >/dev/tty
+else
   exec wl-copy "$@"
 fi
-
-# Send OSC 52 to the current terminal, which may be a reattached zmx session.
-encoded=$(base64 -w 0) || exit 1
-printf '\033]52;c;%s\a' "$encoded" >/dev/tty
