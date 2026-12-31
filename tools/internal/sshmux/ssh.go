@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// CodexRemoteID identifies the per-host master shared by standalone Codex clients.
+const CodexRemoteID = "codex-remote"
+
 // Master identifies the connection used by the panes of one local session.
 type Master struct {
 	Host, ID, Socket string

@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -31,14 +33,42 @@ func SingleClient(ctx context.Context) (string, error) {
 
 // Pane describes a local pane and its managed remote terminal, if any.
 type Pane struct {
-	ID            string
-	SessionNumber int
-	Command       string
-	Title         string
-	Dead          bool
-	Host          string
-	Connection    string
-	Terminal      string
+	ID              string
+	SessionNumber   int
+	Command         string
+	Title           string
+	Dead            bool
+	Host            string
+	Connection      string
+	Terminal        string
+	CodexRemoteHost string
+}
+
+const codexRemoteHost = "@codex_remote_host"
+
+// TrackRemoteCodex advertises a standalone client without making its pane a
+// managed workspace terminal. Status discovery is optional, even inside tmux.
+func TrackRemoteCodex(ctx context.Context, host string) func() {
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" || os.Getenv("TMUX") == "" {
+		return func() {}
+	}
+
+	update := func(flags string, values ...string) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+
+		args := []string{"-N", "set-option", flags, "-t", pane, codexRemoteHost}
+		_, err := run(ctx, append(args, values...)...)
+
+		return err
+	}
+
+	if err := update("-p", literalArg(host)); err != nil {
+		return func() {}
+	}
+
+	return func() { _ = update("-pu") }
 }
 
 const serverFormat = "#{pid}\t#{socket_path}"
@@ -60,7 +90,7 @@ func ListPanes(ctx context.Context) ([]Pane, error) {
 
 // ListServerPanes also checks that a long-lived caller still has its server.
 func ListServerPanes(ctx context.Context, server string) ([]Pane, error) {
-	const format = "#{pane_id}\t#{session_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{pane_current_command}\t#{pane_title}"
+	const format = "#{pane_id}\t#{session_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{" + codexRemoteHost + "}\t#{pane_current_command}\t#{pane_title}"
 
 	output, err := run(ctx, "-N", "-u", "display-message", "-p", serverFormat, ";", "list-panes", "-a", "-F", format)
 	if err != nil {
@@ -75,8 +105,8 @@ func ListServerPanes(ctx context.Context, server string) ([]Pane, error) {
 	var panes []Pane
 
 	for line := range strings.Lines(output) {
-		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 8)
-		if len(fields) != 8 {
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 9)
+		if len(fields) != 9 {
 			continue
 		}
 
@@ -88,7 +118,7 @@ func ListServerPanes(ctx context.Context, server string) ([]Pane, error) {
 		panes = append(panes, Pane{
 			ID: fields[0], SessionNumber: sessionNumber, Dead: fields[2] == "1",
 			Host: fields[3], Connection: fields[4], Terminal: fields[5],
-			Command: fields[6], Title: fields[7],
+			CodexRemoteHost: fields[6], Command: fields[7], Title: fields[8],
 		})
 	}
 

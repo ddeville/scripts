@@ -193,7 +193,8 @@ func (m *Monitor) findWorker(host, thread string) *worker {
 	for s, w := range m.workers {
 		if s.host == host {
 			for _, p := range w.panes {
-				if strings.HasPrefix(thread, panePrefix(p)) {
+				_, prefix := paneThread(p)
+				if prefix != "" && strings.HasPrefix(thread, prefix) {
 					return w
 				}
 			}

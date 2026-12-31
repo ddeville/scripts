@@ -31,7 +31,7 @@ func TestMatchPanesDoesNotGuess(t *testing.T) {
 	}
 }
 
-func TestManagedPanesMatchOnlyTheirOwnDaemon(t *testing.T) {
+func TestPanesMatchOnlyTheirOwnDaemon(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -47,21 +47,23 @@ func TestManagedPanesMatchOnlyTheirOwnDaemon(t *testing.T) {
 	ids := []string{id, other, host + "#" + id, "box#" + id, "box#" + other}
 	remote := tmux.Pane{ID: "%2", Command: "ssh", Title: short, Host: host, Connection: "first", Terminal: terminal}
 	panes := []tmux.Pane{
-		{ID: "%1", Command: "codex", Title: id},
+		{ID: "%1", Command: "codex", Title: id, CodexRemoteHost: "stale"},
 		remote, remote,
-		{ID: "%3", Command: "ssh", Title: short, Host: "box", Connection: "second", Terminal: terminal},
+		{ID: "%3", Command: "codex-remote", Title: short, CodexRemoteHost: "box"},
 		{ID: "%4", Command: "ssh", Title: id},
 		{ID: "%5", Command: "ssh", Title: id, Host: host, Connection: "third", Terminal: terminal, Dead: true},
 		{ID: "%6", Command: "ssh", Title: id, Host: "unknown", Connection: "invalid"},
 		{ID: "%7", Command: "ssh", Title: other, Host: host, Connection: "another-workspace", Terminal: "tm-abcdef1234567890abcd.codex-BBBBBBBBBBBBB"},
+		{ID: "%8", Command: "codex-remote", Title: short, CodexRemoteHost: host},
+		{ID: "%9", Command: "codex-remote", Title: id},
 	}
 
-	want := map[string][]string{id: {"%1"}, host + "#" + id: {"%2"}}
+	want := map[string][]string{id: {"%1"}, host + "#" + id: {"%2", "%8"}}
 	if got := matchPanes(ids, panes); !reflect.DeepEqual(got, want) {
 		t.Fatalf("pane matches = %v, want %v", got, want)
 	}
 
-	// Different workspaces on the same host must share a single query.
+	// Standalone clients and workspaces on the same host share one query.
 	queries := make(map[string]source)
 
 	for server, group := range sources(panes) {
@@ -72,7 +74,10 @@ func TestManagedPanesMatchOnlyTheirOwnDaemon(t *testing.T) {
 
 	shared := source{host: host, connection: "first"}
 
-	wantQueries := map[string]source{"%1": {}, "%2": shared, "%3": {host: "box", connection: "second"}, "%7": shared}
+	wantQueries := map[string]source{
+		"%1": {}, "%3": {host: "box", connection: "codex-remote"},
+		"%2": shared, "%7": shared, "%8": shared,
+	}
 	if !maps.Equal(queries, wantQueries) {
 		t.Fatalf("queries by pane = %v, want %v", queries, wantQueries)
 	}

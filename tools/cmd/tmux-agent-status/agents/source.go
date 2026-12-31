@@ -43,14 +43,15 @@ func sources(panes []tmux.Pane) map[source][]tmux.Pane {
 	masters := make(map[string]source)
 
 	for _, p := range panes {
-		if panePrefix(p) == "" {
+		s, prefix := paneThread(p)
+		if prefix == "" {
 			continue
 		}
 
-		s, ok := masters[p.Host]
-		if !ok {
-			s = source{host: p.Host, connection: p.Connection}
-			masters[p.Host] = s
+		if first, ok := masters[s.host]; ok {
+			s = first
+		} else {
+			masters[s.host] = s
 		}
 
 		result[s] = append(result[s], p)
