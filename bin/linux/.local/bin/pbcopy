@@ -1,6 +1,6 @@
 #!/bin/bash
 
-if [[ -z $SSH_TTY || -n $WAYLAND_DISPLAY ]]; then
+if [[ -z $SSH_TTY ]]; then
   exec wl-copy "$@"
 fi
 
