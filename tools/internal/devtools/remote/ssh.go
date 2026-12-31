@@ -9,11 +9,10 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/ddeville/scripts/tools/internal/devtools"
 	"github.com/ddeville/scripts/tools/internal/devtools/arch"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
@@ -84,38 +83,22 @@ func Run(ctx context.Context, home, host string, use func(*Client, arch.Names) e
 }
 
 func sendHelper(ctx context.Context, home, goarch string, dst io.Writer) error {
-	dir, err := os.MkdirTemp("", "devbox-bootstrap-*")
+	helper, err := devtools.Build(ctx, home, goarch, "./internal/devtools/remote/helper")
 	if err != nil {
-		return fmt.Errorf("create build directory: %w", err)
+		return fmt.Errorf("prepare remote installer: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer func() { _ = helper.Close() }()
 
-	path := filepath.Join(dir, "helper")
-	cmd := exec.CommandContext(ctx, "go", "build", // #nosec G204 -- Fixed package and private build directory.
-		"-trimpath",
-		"-buildvcs=false",
-		"-ldflags=-s -w",
-		"-o", path,
-		"./internal/devtools/remote/helper",
-	)
-	cmd.Dir = filepath.Join(home, "scripts", "tools")
-	cmd.Env = append(cmd.Environ(), "GOOS=linux", "GOARCH="+goarch, "CGO_ENABLED=0", "GOPROXY=off")
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("build remote installer in %s: %w", cmd.Dir, err)
-	}
-
-	data, err := os.ReadFile(path) // #nosec G304 -- Built in our private directory.
+	info, err := helper.Stat()
 	if err != nil {
-		return fmt.Errorf("read remote installer: %w", err)
+		return fmt.Errorf("stat remote installer: %w", err)
 	}
 
-	if _, err := fmt.Fprintf(dst, "%d\n", len(data)); err != nil {
+	if _, err := fmt.Fprintf(dst, "%d\n", info.Size()); err != nil {
 		return fmt.Errorf("send installer size: %w", err)
 	}
 
-	if _, err := dst.Write(data); err != nil {
+	if _, err := io.CopyN(dst, helper, info.Size()); err != nil {
 		return fmt.Errorf("send installer: %w", err)
 	}
 

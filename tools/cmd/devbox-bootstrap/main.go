@@ -92,7 +92,7 @@ func packageCommand(name, description string, opts options) *cobra.Command {
 			if p.Mode == "remote" {
 				return remote.Run(cmd.Context(), home, opts.host, func(c *remote.Client, target arch.Names) error {
 					i := installer{home: home, remote: c}
-					return i.runProfile(cmd, tool.Catalog(target), p, opts)
+					return i.runProfile(cmd, target, p, opts)
 				})
 			}
 
@@ -102,7 +102,7 @@ func packageCommand(name, description string, opts options) *cobra.Command {
 
 			i := installer{home: home}
 
-			return i.runProfile(cmd, tools, p, opts)
+			return i.runProfile(cmd, cpu, p, opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.profile, "profile", "", "select mode, tools, configs and bin from devbox-bootstrap/<name>.yaml in the config directory")
@@ -111,7 +111,9 @@ func packageCommand(name, description string, opts options) *cobra.Command {
 	return cmd
 }
 
-func (i *installer) runProfile(cmd *cobra.Command, tools []tool.Spec, p profile, opts options) error {
+func (i *installer) runProfile(cmd *cobra.Command, target arch.Names, p profile, opts options) error {
+	tools := tool.Catalog(target)
+
 	if p.empty() && opts.update {
 		p.Tools = i.managedTools(tools)
 		if len(p.Tools) == 0 {
@@ -140,9 +142,12 @@ func (i *installer) runProfile(cmd *cobra.Command, tools []tool.Spec, p profile,
 		configs map[stow.Source]bundle.Files
 	)
 
-	addConfig := func(name string, spec config.Spec) {
+	addConfig := func(name string, spec config.Spec, collect bool) {
 		source := spec.Source()
-		sources = append(sources, source)
+		if collect {
+			sources = append(sources, source)
+		}
+
 		tasks = append(tasks, task{name, func() (string, error) {
 			return i.runConfig(ctx, spec, configs[source], opts)
 		}})
@@ -150,20 +155,29 @@ func (i *installer) runProfile(cmd *cobra.Command, tools []tool.Spec, p profile,
 
 	for index, name := range p.Configs {
 		if !slices.Contains(p.Configs[:index], name) {
-			addConfig(name+"-config", config.Named(name))
+			addConfig(name+"-config", config.Named(name), true)
 		}
 	}
 
-	if p.Bin {
-		addConfig("bin", config.Bin())
+	if p.Bin.selected() {
+		addConfig("bin", config.Bin(), p.Bin.Scripts)
 	}
 
-	if len(sources) > 0 && !opts.check {
+	if !opts.check {
 		var err error
 
 		configs, err = stow.Collect(ctx, i.home, sources)
 		if err != nil {
 			return fmt.Errorf("prepare configurations: %w", err)
+		}
+
+		if len(p.Bin.Commands) > 0 {
+			source := config.Bin().Source()
+
+			configs[source], err = p.Bin.addCommands(ctx, i.home, target.Go, configs[source])
+			if err != nil {
+				return err
+			}
 		}
 	}
 
