@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -29,6 +30,25 @@ func (d *diagnostic) String() string { return d.text.String() }
 // holds the management lock. Only sshd knows its effective MaxSessions.
 func (d Master) HasSpareSession(ctx context.Context) bool {
 	return d.managementCommand(ctx, "true").Run() == nil
+}
+
+// Run executes a non-interactive command on the master. When socket is non-nil,
+// SSH uses it directly for stdin and stdout without copying data through Go.
+func (d Master) Run(ctx context.Context, command string, socket *os.File) error {
+	var stderr diagnostic
+
+	cmd := d.managementCommand(ctx, command)
+	cmd.Stderr = &stderr
+
+	if socket != nil {
+		cmd.Stdin, cmd.Stdout = socket, socket
+	}
+
+	if err := cmd.Run(); err != nil {
+		return commandError(err, stderr.String())
+	}
+
+	return nil
 }
 
 // RunStream connects a protocol client to a non-interactive command on the
