@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -39,6 +41,32 @@ type Pane struct {
 	Host          string
 	Connection    string
 	Terminal      string
+	Marker        string // Value of the user option requested by ListPanes.
+}
+
+// MarkCurrentPane sets a temporary user option and returns a function to clear
+// it. Marking is best effort and does nothing outside tmux.
+func MarkCurrentPane(ctx context.Context, option, value string) func() {
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" || os.Getenv("TMUX") == "" {
+		return func() {}
+	}
+
+	update := func(flags string, values ...string) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+
+		args := []string{"-N", "set-option", flags, "-t", pane, option}
+		_, err := run(ctx, append(args, values...)...)
+
+		return err
+	}
+
+	if err := update("-p", literalArg(value)); err != nil {
+		return func() {}
+	}
+
+	return func() { _ = update("-pu") }
 }
 
 const serverFormat = "#{pid}\t#{socket_path}"
@@ -53,14 +81,10 @@ func ServerID(ctx context.Context) (string, error) {
 	return strings.TrimSuffix(id, "\n"), nil
 }
 
-// ListPanes lists panes across all sessions in the current server.
-func ListPanes(ctx context.Context) ([]Pane, error) {
-	return ListServerPanes(ctx, "")
-}
-
-// ListServerPanes also checks that a long-lived caller still has its server.
-func ListServerPanes(ctx context.Context, server string) ([]Pane, error) {
-	const format = "#{pane_id}\t#{session_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{pane_current_command}\t#{pane_title}"
+// ListPanes reads all panes and the requested marker in one call.
+// A nonempty server ID pins a long-lived caller to its original server.
+func ListPanes(ctx context.Context, server, marker string) ([]Pane, error) {
+	format := "#{pane_id}\t#{session_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{" + marker + "}\t#{pane_current_command}\t#{pane_title}"
 
 	output, err := run(ctx, "-N", "-u", "display-message", "-p", serverFormat, ";", "list-panes", "-a", "-F", format)
 	if err != nil {
@@ -75,8 +99,8 @@ func ListServerPanes(ctx context.Context, server string) ([]Pane, error) {
 	var panes []Pane
 
 	for line := range strings.Lines(output) {
-		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 8)
-		if len(fields) != 8 {
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 9)
+		if len(fields) != 9 {
 			continue
 		}
 
@@ -88,7 +112,7 @@ func ListServerPanes(ctx context.Context, server string) ([]Pane, error) {
 		panes = append(panes, Pane{
 			ID: fields[0], SessionNumber: sessionNumber, Dead: fields[2] == "1",
 			Host: fields[3], Connection: fields[4], Terminal: fields[5],
-			Command: fields[6], Title: fields[7],
+			Marker: fields[6], Command: fields[7], Title: fields[8],
 		})
 	}
 

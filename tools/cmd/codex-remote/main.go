@@ -18,9 +18,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ddeville/scripts/tools/internal/cli"
+	"github.com/ddeville/scripts/tools/internal/codex/remote"
 	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
+	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 func main() {
@@ -60,7 +62,7 @@ func run(ctx context.Context, host string, args []string) (int, error) {
 		return 1, fmt.Errorf("find local Codex: %w", err)
 	}
 
-	master, err := sshmux.ForSession(host, "codex-remote")
+	master, err := sshmux.ForSession(host, remote.ConnectionID)
 	if err != nil {
 		return 1, fmt.Errorf("resolve SSH host: %w", err)
 	}
@@ -86,6 +88,9 @@ func run(ctx context.Context, host string, args []string) (int, error) {
 	}
 
 	proxy.Go(func() { serve(ctx, master, listener) })
+
+	clearHost := tmux.MarkCurrentPane(ctx, remote.HostOption, host)
+	defer clearHost()
 
 	args = append([]string{"--remote", "unix://" + socket}, args...)
 	client := exec.CommandContext(ctx, "codex", args...) // #nosec G204 -- Forward the user's Codex arguments verbatim, without a shell.

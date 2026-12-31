@@ -7,8 +7,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 // Monitor publishes immutable snapshots as individual destinations refresh.
@@ -38,12 +36,12 @@ func (m *Monitor) Run(ctx context.Context, server string) error {
 
 	for {
 		scan, stop := context.WithTimeout(ctx, 3*time.Second)
-		panes, err := tmux.ListServerPanes(scan, server)
+		panes, err := scanPanes(scan, server)
 
 		stop()
 
 		if err != nil {
-			return fmt.Errorf("scan panes: %w", err)
+			return err
 		}
 
 		m.reconcile(ctx, sources(panes))
@@ -56,7 +54,7 @@ func (m *Monitor) Run(ctx context.Context, server string) error {
 	}
 }
 
-func (m *Monitor) reconcile(ctx context.Context, groups map[source][]tmux.Pane) {
+func (m *Monitor) reconcile(ctx context.Context, groups map[source][]agentPane) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ddeville/scripts/tools/internal/codex/remote"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
@@ -17,12 +18,29 @@ var titleID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // ErrPaneMatch means a conversation could not be resolved to exactly one live pane.
 var ErrPaneMatch = errors.New("thread must be open in exactly one tmux pane")
 
+// Only the thread identity and its location matter after a pane scan.
+type agentPane struct {
+	id            string
+	sessionNumber int
+	source        source
+	prefix        string
+}
+
+func scanPanes(ctx context.Context, server string) ([]agentPane, error) {
+	panes, err := tmux.ListPanes(ctx, server, remote.HostOption)
+	if err != nil {
+		return nil, fmt.Errorf("scan agent panes: %w", err)
+	}
+
+	return agentPanes(panes), nil
+}
+
 // ResolvePane rechecks the live panes against the snapshot's loaded IDs so
 // truncated titles cannot resolve ambiguously or switch to a different host.
 func (s *Snapshot) ResolvePane(ctx context.Context, id string) (string, error) {
-	panes, err := tmux.ListPanes(ctx)
+	panes, err := scanPanes(ctx, "")
 	if err != nil {
-		return "", fmt.Errorf("match agent panes: %w", err)
+		return "", err
 	}
 
 	matched := matchPanes(s.IDs, panes)[id]
@@ -33,53 +51,61 @@ func (s *Snapshot) ResolvePane(ctx context.Context, id string) (string, error) {
 	return matched[0], nil
 }
 
-// Any managed shell can start Codex. The terminal's initial role and the
-// session it happens to be in don't identify the foreground conversation.
-func panePrefix(pane tmux.Pane) string {
-	switch {
-	case pane.Dead:
-		return ""
-	case pane.Host != "" || pane.Terminal != "" || pane.Connection != "":
-		if pane.Host == "" || pane.Connection == "" || zmx.Role(pane.Terminal) == "" {
-			return ""
-		}
-	case pane.Command != "codex":
-		return ""
-	}
-
-	title := pane.Title
-	if i := strings.LastIndex(title, " | "); i >= 0 {
-		title = title[i+3:]
-	}
-
-	if !titleID.MatchString(title) {
-		return ""
-	}
-
-	return strings.TrimSuffix(title, "...")
-}
-
-func matchPanes(ids []string, panes []tmux.Pane) map[string][]string {
-	matches := map[string][]string{}
+// A title identifies a thread only within its daemon. Any managed shell can
+// run Codex, but a standalone host marker is valid only while its wrapper runs.
+func agentPanes(panes []tmux.Pane) []agentPane {
+	var agents []agentPane
 
 	for _, pane := range panes {
-		prefix := panePrefix(pane)
-		if prefix == "" {
+		var s source
+
+		switch {
+		case pane.Dead:
+			continue
+		case pane.Host != "" || pane.Terminal != "" || pane.Connection != "":
+			if pane.Host == "" || pane.Connection == "" || zmx.Role(pane.Terminal) == "" {
+				continue
+			}
+
+			s = source{host: pane.Host, connection: pane.Connection}
+		case pane.Command == "codex-remote" && pane.Marker != "":
+			s = source{host: pane.Marker, connection: remote.ConnectionID}
+		case pane.Command != "codex":
 			continue
 		}
 
+		title := pane.Title
+		if i := strings.LastIndex(title, " | "); i >= 0 {
+			title = title[i+3:]
+		}
+
+		if titleID.MatchString(title) {
+			agents = append(agents, agentPane{
+				id: pane.ID, sessionNumber: pane.SessionNumber,
+				source: s, prefix: strings.TrimSuffix(title, "..."),
+			})
+		}
+	}
+
+	return agents
+}
+
+func matchPanes(ids []string, panes []agentPane) map[string][]string {
+	matches := map[string][]string{}
+
+	for _, pane := range panes {
 		var candidates []string
 
 		for _, id := range ids {
 			host, thread := splitID(id)
-			if host == pane.Host && strings.HasPrefix(thread, prefix) {
+			if host == pane.source.host && strings.HasPrefix(thread, pane.prefix) {
 				candidates = append(candidates, id)
 			}
 		}
 
-		if len(candidates) == 1 && !slices.Contains(matches[candidates[0]], pane.ID) {
+		if len(candidates) == 1 && !slices.Contains(matches[candidates[0]], pane.id) {
 			id := candidates[0]
-			matches[id] = append(matches[id], pane.ID)
+			matches[id] = append(matches[id], pane.id)
 		}
 	}
 

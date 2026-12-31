@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/codex"
-	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 // One worker owns all sequential app-server requests for its destination.
@@ -20,7 +19,7 @@ type worker struct {
 	details chan detailRequest
 
 	// Protected by monitor.mu. Network operations never hold this lock.
-	panes  []tmux.Pane
+	panes  []agentPane
 	latest *Snapshot
 	err    error
 }
@@ -144,7 +143,7 @@ func (s source) detail(ctx context.Context, id string) detailResult {
 	return result
 }
 
-// Details routes a remote ID only to a worker with a matching managed pane.
+// Details routes a remote ID only to a worker with a matching pane.
 // Local detail queries are also usable without a running Codex pane.
 func (m *Monitor) Details(ctx context.Context, id string) (Details, error) {
 	select {
@@ -193,7 +192,7 @@ func (m *Monitor) findWorker(host, thread string) *worker {
 	for s, w := range m.workers {
 		if s.host == host {
 			for _, p := range w.panes {
-				if strings.HasPrefix(thread, panePrefix(p)) {
+				if strings.HasPrefix(thread, p.prefix) {
 					return w
 				}
 			}

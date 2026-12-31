@@ -12,7 +12,6 @@ import (
 	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
-	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 // The SSH destination identifies the daemon. Different workspaces on that
@@ -38,19 +37,15 @@ func splitID(id string) (host, thread string) {
 	return "", id
 }
 
-func sources(panes []tmux.Pane) map[source][]tmux.Pane {
-	result := make(map[source][]tmux.Pane)
+func sources(panes []agentPane) map[source][]agentPane {
+	result := make(map[source][]agentPane)
 	masters := make(map[string]source)
 
 	for _, p := range panes {
-		if panePrefix(p) == "" {
-			continue
-		}
-
-		s, ok := masters[p.Host]
+		s, ok := masters[p.source.host]
 		if !ok {
-			s = source{host: p.Host, connection: p.Connection}
-			masters[p.Host] = s
+			s = p.source
+			masters[s.host] = s
 		}
 
 		result[s] = append(result[s], p)

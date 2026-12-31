@@ -15,8 +15,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-
-	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 func TestIndependentSources(t *testing.T) {
@@ -45,7 +43,7 @@ func TestIndependentSources(t *testing.T) {
 		t.Fatalf("healthy agents should survive a remote failure: %+v, %v", partial, err)
 	}
 
-	m.reconcile(ctx, map[source][]tmux.Pane{local.source: nil})
+	m.reconcile(ctx, map[source][]agentPane{local.source: nil})
 	remote.update(&Snapshot{Agents: []Agent{{ID: "box#late"}}}, nil)
 
 	last, err := m.Next(ctx, partial.At, false)
@@ -117,7 +115,7 @@ func TestMonitorReusesCodexStream(t *testing.T) {
 
 	m := NewMonitor()
 
-	m.reconcile(ctx, sources([]tmux.Pane{{ID: "%1", Command: "codex", Title: id}}))
+	m.reconcile(ctx, sources([]agentPane{{id: "%1", prefix: id}}))
 	defer m.wg.Wait()
 	defer m.reconcile(ctx, nil)
 
