@@ -68,7 +68,7 @@ export PATH="$root/bin:$PATH"
 ssh fixture 'sh -e' <<'EOF'
 mkdir -p project .config/fish .codex
 echo 'set -gx LOCAL_SETTING preserved' >.config/fish/config.fish
-echo '{"OPENAI_API_KEY":"sk-offline-fixture"}' >.codex/auth.json
+echo '{"OPENAI_API_KEY":"sk-offline-fixture"}' >.codex/auth.json # pragma: allowlist secret
 printf '[projects."/home/dev/project"]\ntrust_level = "trusted"\n' >.codex/config.toml
 EOF
 
