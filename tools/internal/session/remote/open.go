@@ -115,25 +115,30 @@ func (o Options) initialProgram(role, dir string) []string {
 
 // Open finds or creates a workspace and reconciles its remote terminals.
 func Open(ctx context.Context, host, request string, options Options) (tmux.Session, bool, error) {
-	return open(ctx, host, request, options, nil)
+	master, err := sshmux.ForSession(host, rand.Text())
+	if err != nil {
+		return tmux.Session{}, false, fmt.Errorf("prepare workspace connection: %w", err)
+	}
+
+	return OpenWithMaster(ctx, master, request, options)
 }
 
-// OpenWithMaster takes ownership of a private master used to prepare the
-// workspace. An existing session keeps its own connection.
+// OpenWithMaster takes ownership of a private master. A new session keeps it
+// even if a later setup step fails. An existing session keeps its own master.
 func OpenWithMaster(ctx context.Context, master sshmux.Master, request string, options Options) (tmux.Session, bool, error) {
-	return open(ctx, master.Host, request, options, &master)
+	target, created, err := open(ctx, master, request, options)
+	if !created {
+		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+
+		master.Stop(stop)
+	}
+
+	return target, created, err
 }
 
-func open(ctx context.Context, host, request string, options Options, pending *sshmux.Master) (tmux.Session, bool, error) {
-	defer func() {
-		if pending != nil {
-			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-
-			pending.Stop(stop)
-		}
-	}()
-
+func open(ctx context.Context, initial sshmux.Master, request string, options Options) (tmux.Session, bool, error) {
+	host := initial.Host
 	if host == "" || request == "" {
 		return tmux.Session{}, false, fmt.Errorf("%w: expected an SSH host and remote path", os.ErrInvalid)
 	}
@@ -169,23 +174,12 @@ func open(ctx context.Context, host, request string, options Options, pending *s
 	known, candidate := matchingSessions(sessions, host, request, options.Name)
 
 	for range 2 {
-		var master sshmux.Master
-
-		switch {
-		case candidate.Connection != "":
+		master := initial
+		if candidate.Connection != "" {
 			master, err = sshmux.ForSession(host, candidate.Connection)
-		case pending != nil:
-			master = *pending
-		default:
-			master, err = sshmux.ForSession(host, rand.Text())
-		}
-
-		if err != nil {
-			return tmux.Session{}, false, fmt.Errorf("find session connection: %w", err)
-		}
-
-		if candidate.Connection == "" {
-			pending = &master
+			if err != nil {
+				return tmux.Session{}, false, fmt.Errorf("find session connection: %w", err)
+			}
 		}
 
 		m, err := acquire(ctx, master)
@@ -193,24 +187,20 @@ func open(ctx context.Context, host, request string, options Options, pending *s
 			return tmux.Session{}, false, err
 		}
 
-		err = m.inspect(ctx, os.Getenv("SSH_AUTH_SOCK"), request)
+		if err := m.inspect(ctx, os.Getenv("SSH_AUTH_SOCK"), request); err != nil {
+			m.close()
+			return tmux.Session{}, false, fmt.Errorf("inspect workspace: %w", err)
+		}
 
 		owner := known[m.dir]
-		if err == nil && owner.target.ID == candidate.target.ID {
-			target, created, openErr := owner.open(ctx, m, request, options, helper)
-			// A later window can fail after tmux has already started a pane.
-			if candidate.Connection == "" && owner.target.ID != "" {
-				pending = nil
-			}
+		if owner.target.ID == candidate.target.ID {
+			err := owner.reconcile(ctx, m, request, options, helper)
+			created := candidate.target.ID == "" && owner.target.ID != ""
 
-			return target, created, openErr
+			return owner.target, created, err
 		}
 
 		m.close()
-
-		if err != nil {
-			return tmux.Session{}, false, fmt.Errorf("inspect workspace: %w", err)
-		}
 
 		candidate = owner
 	}
@@ -218,15 +208,14 @@ func open(ctx context.Context, host, request string, options Options, pending *s
 	return tmux.Session{}, false, fmt.Errorf("%w: remote workspace changed while opening %s", os.ErrInvalid, request)
 }
 
-func (s *remoteSession) open(ctx context.Context, m *management, request string, options Options, helper string) (tmux.Session, bool, error) {
+func (s *remoteSession) reconcile(ctx context.Context, m *management, request string, options Options, helper string) error {
 	defer m.close()
 
 	if !path.IsAbs(m.dir) || !utf8.ValidString(m.dir) {
-		return tmux.Session{}, false, fmt.Errorf("%w: invalid remote directory", os.ErrInvalid)
+		return fmt.Errorf("%w: invalid remote directory", os.ErrInvalid)
 	}
 
-	created := s.target.ID == ""
-	if created {
+	if s.target.ID == "" {
 		s.Workspace = Workspace{Host: m.master.Host, Path: m.dir, Name: cmp.Or(options.Name, path.Base(m.dir))}
 		s.Connection = m.master.ID
 		s.target.Name = "r/" + displayName(s.Name)
@@ -237,12 +226,12 @@ func (s *remoteSession) open(ctx context.Context, m *management, request string,
 
 	meta, err := json.Marshal(s)
 	if err != nil {
-		return tmux.Session{}, false, fmt.Errorf("encode workspace: %w", err)
+		return fmt.Errorf("encode workspace: %w", err)
 	}
 
-	if !created && s.target.Remote != string(meta) {
+	if s.target.ID != "" && s.target.Remote != string(meta) {
 		if err := tmux.SetRemote(ctx, s.target.ID, string(meta)); err != nil {
-			return tmux.Session{}, false, fmt.Errorf("update workspace: %w", err)
+			return fmt.Errorf("update workspace: %w", err)
 		}
 	}
 
@@ -250,19 +239,19 @@ func (s *remoteSession) open(ctx context.Context, m *management, request string,
 
 	panes, err := tmux.Attachments(ctx, "")
 	if err != nil {
-		return tmux.Session{}, false, fmt.Errorf("find existing remote panes: %w", err)
+		return fmt.Errorf("find existing remote panes: %w", err)
 	}
 
 	plan, err := s.plan(panes, m.inventory, options.Bare)
 	if err != nil {
-		return tmux.Session{}, false, err
+		return err
 	}
 
 	prefix := s.prefix()
 	for _, p := range panes {
 		if p.Host == s.Host && strings.HasPrefix(p.Terminal, prefix) && p.Agent != s.Agent {
 			if err := p.SetAgent(ctx, s.Agent); err != nil {
-				return tmux.Session{}, false, fmt.Errorf("update agent for %s: %w", p.ID, err)
+				return fmt.Errorf("update agent for %s: %w", p.ID, err)
 			}
 		}
 	}
@@ -297,7 +286,7 @@ func (s *remoteSession) open(ctx context.Context, m *management, request string,
 
 	if startErr != nil {
 		if !plan.live && !started {
-			return tmux.Session{}, false, startErr
+			return startErr
 		}
 
 		message := "tm: " + tui.CleanLine(startErr.Error())
@@ -314,7 +303,7 @@ func (s *remoteSession) open(ctx context.Context, m *management, request string,
 
 		if p.NeedsSignIn || plan.rebuild && p.SessionID == s.target.ID {
 			if err := p.KillPane(ctx); err != nil {
-				return tmux.Session{}, false, fmt.Errorf("retire ended pane: %w", err)
+				return fmt.Errorf("retire ended pane: %w", err)
 			}
 		} else {
 			_ = p.MarkEnded(ctx)
@@ -323,11 +312,11 @@ func (s *remoteSession) open(ctx context.Context, m *management, request string,
 
 	if plan.rebuild && !options.Bare && options.Fork != nil && startErr == nil {
 		if err := tmux.SelectWindow(ctx, s.target.ID, "codex"); err != nil {
-			return tmux.Session{}, false, fmt.Errorf("select Codex window: %w", err)
+			return fmt.Errorf("select Codex window: %w", err)
 		}
 	}
 
-	return s.target, created, nil
+	return nil
 }
 
 func (s *remoteSession) resumeMoved(ctx context.Context, connection string, windows []window, helper string) error {
