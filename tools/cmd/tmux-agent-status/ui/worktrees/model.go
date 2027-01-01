@@ -3,6 +3,8 @@ package worktrees
 
 import (
 	"context"
+	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +14,8 @@ import (
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/agents"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/ui/panel"
 	"github.com/ddeville/scripts/tools/internal/git"
+	"github.com/ddeville/scripts/tools/internal/session/remote"
+	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/tui"
 	"github.com/ddeville/scripts/tools/internal/worktree"
@@ -23,10 +27,12 @@ type Model struct {
 	tasks                  *tui.Tasks
 	root, source           string
 	width, rows            int
-	trees                  []worktree.Info
-	changes                map[string]string
+	byHost                 map[string][]worktree.Info // The empty host is local.
 	treeGeneration         uint64
 	nextStatus             int
+	pendingHosts           int
+	preferred              string
+	navigated              bool
 	sessionsReady, loading bool
 	treeError, notice      string
 	data                   agents.Snapshot
@@ -42,15 +48,19 @@ type OpenSessionMsg struct{ ID string }
 
 // New discovers worktrees before asynchronous status collection begins.
 func New(root, source string, tasks *tui.Tasks) Model {
-	m := Model{Panel: panel.New(), tasks: tasks, root: root, source: source, changes: map[string]string{}}
+	m := Model{Panel: panel.New(), tasks: tasks, root: root, source: source}
 
 	items, err := worktree.Discover(root)
 	if err != nil {
 		m.treeError = err.Error()
 	}
 
-	m.trees = items
+	m.byHost = map[string][]worktree.Info{"": items}
 	m.updateTreeList("")
+
+	if w := remote.ParseWorkspace(os.Getenv(tmux.RemoteEnv)); w.Host != "" {
+		m.preferred = worktree.Info{Host: w.Host, Path: w.Path}.Location()
+	}
 
 	for _, item := range items {
 		if source == item.Path || strings.HasPrefix(source, item.Path+string(filepath.Separator)) {
@@ -62,11 +72,14 @@ func New(root, source string, tasks *tui.Tasks) Model {
 	return m
 }
 
-// Init starts asynchronous Git status and tmux session discovery.
-func (m *Model) Init(ctx context.Context) tea.Cmd { return m.loadTreeStatus(ctx) }
+// Init starts discovery on the first visit to the Worktrees area.
+func (m *Model) Init(ctx context.Context) tea.Cmd {
+	if m.treeGeneration != 0 {
+		return nil
+	}
 
-// Source returns the fallback creation directory, updated if its checkout is removed.
-func (m *Model) Source() string { return m.source }
+	return m.loadTreeStatus(ctx)
+}
 
 // Busy reports whether a create or remove operation is running.
 func (m *Model) Busy() bool { return m.operationCancel != nil }
@@ -142,9 +155,11 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 			return nil
 		}
 
-		m.trees = msg.items
-		m.changes = map[string]string{}
+		// Keep remote rows selectable until each host replies. Dropping them
+		// here would redirect Enter to the first local checkout during refresh.
+		m.byHost[""] = msg.items
 		m.treeError = ""
+		m.preferred = msg.path
 		selected = msg.path
 		cmd = m.loadTreeStatus(ctx)
 	case treeStatusMsg:
@@ -152,22 +167,18 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 			return nil
 		}
 
-		index := slices.IndexFunc(m.trees, func(item worktree.Info) bool { return item.Path == msg.path })
-		if index >= 0 {
-			item := &m.trees[index]
-			item.Status = "clean"
+		item := &m.byHost[""][msg.index]
 
-			m.changes[msg.path] = msg.changes
-			if msg.changes != "" {
-				item.Status = "dirty"
-			}
-
-			if msg.err != nil {
-				item.Status, item.StatusError = "unknown", msg.err.Error()
-			}
+		item.Status, item.Changes = "clean", msg.changes
+		if msg.changes != "" {
+			item.Status = "dirty"
 		}
 
-		if m.nextStatus < len(m.trees) {
+		if msg.err != nil {
+			item.Status, item.StatusError = "unknown", msg.err.Error()
+		}
+
+		if m.nextStatus < len(m.byHost[""]) {
 			cmd = m.treeStatusCommand(ctx, m.nextStatus)
 			m.nextStatus++
 		}
@@ -177,12 +188,51 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 		}
 
 		m.sessionsReady = true
+		for host, items := range m.byHost {
+			if _, connected := msg.masters[host]; host != "" && !connected {
+				delete(m.byHost, host)
+				continue
+			}
+
+			for i := range items {
+				items[i].Session = worktree.MatchSession(items[i], msg.sessions)
+			}
+		}
+
 		if msg.err != nil {
 			m.treeError = msg.err.Error()
-		} else {
-			for i := range m.trees {
-				m.trees[i].Session = worktree.MatchSession(m.trees[i], msg.sessions)
-			}
+		}
+
+		m.pendingHosts = len(msg.masters)
+
+		commands := make([]tea.Cmd, 0, m.pendingHosts)
+		for host, master := range msg.masters {
+			commands = append(commands, m.tasks.Track(func() tea.Msg {
+				items, err := worktree.DiscoverRemote(ctx, master)
+				for i := range items {
+					items[i].Session = worktree.MatchSession(items[i], msg.sessions)
+				}
+
+				return remoteLoadedMsg{generation: msg.generation, host: host, items: items, err: err}
+			}))
+		}
+
+		cmd = tea.Batch(commands...)
+	case remoteLoadedMsg:
+		if msg.generation != m.treeGeneration {
+			return nil
+		}
+
+		m.pendingHosts--
+		if msg.err != nil {
+			m.treeError = msg.host + ": " + msg.err.Error()
+		}
+
+		m.byHost[msg.host] = msg.items
+
+		if _, ok := m.Find(m.preferred); ok {
+			selected = m.preferred
+			m.preferred = ""
 		}
 	case createdMsg:
 		m.finishOperation()
@@ -211,6 +261,10 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 		}
 
 		cmd := m.Panel.Update(msg)
+		if selected != m.Panel.List.SelectedID() {
+			m.preferred, m.navigated, m.notice = "", true, ""
+		}
+
 		m.updateWorktreeDetails()
 
 		return cmd
@@ -234,12 +288,20 @@ type (
 		err   error
 	}
 	treeStatusMsg struct {
-		path, changes string
-		generation    uint64
-		err           error
+		index      int
+		changes    string
+		generation uint64
+		err        error
 	}
 	treeSessionsMsg struct {
 		sessions   []tmux.Session
+		masters    map[string]sshmux.Master
+		generation uint64
+		err        error
+	}
+	remoteLoadedMsg struct {
+		host       string
+		items      []worktree.Info
 		generation uint64
 		err        error
 	}
@@ -247,15 +309,22 @@ type (
 
 func (m *Model) loadTreeStatus(ctx context.Context) tea.Cmd {
 	m.treeGeneration++
-	m.nextStatus = min(4, len(m.trees))
+	m.nextStatus = min(4, len(m.byHost[""]))
 	m.sessionsReady = false
+	m.pendingHosts = 0
 	generation := m.treeGeneration
 
 	commands := make([]tea.Cmd, 0, 1+m.nextStatus)
 
 	commands = append(commands, func() tea.Msg {
 		sessions, err := tmux.ListSessions(ctx)
-		return treeSessionsMsg{sessions: sessions, generation: generation, err: err}
+
+		msg := treeSessionsMsg{sessions: sessions, generation: generation, err: err}
+		if len(sessions) > 0 {
+			msg.masters, msg.err = agents.ConnectedHosts(ctx)
+		}
+
+		return msg
 	})
 	for i := range m.nextStatus {
 		commands = append(commands, m.treeStatusCommand(ctx, i))
@@ -265,11 +334,11 @@ func (m *Model) loadTreeStatus(ctx context.Context) tea.Cmd {
 }
 
 func (m *Model) treeStatusCommand(ctx context.Context, index int) tea.Cmd {
-	path, generation := m.trees[index].Path, m.treeGeneration
+	path, generation := m.byHost[""][index].Path, m.treeGeneration
 
 	return func() tea.Msg {
 		changes, err := git.StatusShort(ctx, path)
-		return treeStatusMsg{path: path, changes: changes, generation: generation, err: err}
+		return treeStatusMsg{index: index, changes: changes, generation: generation, err: err}
 	}
 }
 
@@ -287,17 +356,26 @@ func (m *Model) Reload(path string) tea.Cmd {
 	}
 }
 
-func (m *Model) updateTreeList(path string) {
-	items := make([]tui.ListItem, 0, len(m.trees))
-	for _, item := range m.trees {
-		style, state, _ := worktreeStateStyle(item.Status)
-		items = append(items, tui.ListItem{
-			ID: item.Path, Group: item.Repo, Title: item.Name, Subtitle: item.Branch, Status: state, StatusStyle: style,
-			SubtitlePrefix: m.agentSummary(item.Path),
-		})
+func (m *Model) updateTreeList(location string) {
+	var items []tui.ListItem
+
+	for _, host := range slices.Sorted(maps.Keys(m.byHost)) {
+		for _, item := range m.byHost[host] {
+			style, state, _ := worktreeStateStyle(item.Status)
+
+			group := item.Repo
+			if host != "" {
+				group = host + " · " + item.Repo
+			}
+
+			items = append(items, tui.ListItem{
+				ID: item.Location(), Group: group, Title: item.Name, Subtitle: item.Branch, Status: state, StatusStyle: style,
+				SubtitlePrefix: m.agentSummary(item),
+			})
+		}
 	}
 
-	m.Panel.List.SetItems(items, path)
+	m.Panel.List.SetItems(items, location)
 	m.updateWorktreeDetails()
 }
 
@@ -306,14 +384,17 @@ func (m *Model) Selected() (worktree.Info, bool) {
 	return m.Find(m.Panel.List.SelectedID())
 }
 
-// Find locates a managed checkout by path.
-func (m *Model) Find(path string) (worktree.Info, bool) {
-	index := slices.IndexFunc(m.trees, func(item worktree.Info) bool { return item.Path == path })
-	if index < 0 {
-		return worktree.Info{}, false
+// Find locates a managed checkout by its host-qualified path.
+func (m *Model) Find(location string) (worktree.Info, bool) {
+	for _, items := range m.byHost {
+		for _, item := range items {
+			if item.Location() == location {
+				return item, true
+			}
+		}
 	}
 
-	return m.trees[index], true
+	return worktree.Info{}, false
 }
 
 func (m *Model) updateWorktreeDetails() {

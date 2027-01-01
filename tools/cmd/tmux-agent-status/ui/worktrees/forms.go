@@ -51,7 +51,7 @@ type (
 )
 
 // BeginCreate opens the form using the source and thread chosen by the app.
-func (m *Model) BeginCreate(source, id string, pending bool) tea.Cmd {
+func (m *Model) BeginCreate(id string, pending, fromTree bool) tea.Cmd {
 	if m.loading {
 		return nil
 	}
@@ -62,6 +62,15 @@ func (m *Model) BeginCreate(source, id string, pending bool) tea.Cmd {
 		form.inputs[i].Prompt = ""
 		form.inputs[i].Placeholder = placeholder
 		form.inputs[i].CharLimit = 4096
+	}
+
+	source := m.source
+	if selected, ok := m.Selected(); fromTree && ok {
+		source, form.host = selected.Path, selected.Host
+
+		if m.navigated {
+			id, pending = "", false
+		}
 	}
 
 	form.originPending = pending
@@ -285,7 +294,6 @@ func (m *Model) created(msg createdMsg) tea.Cmd {
 		return nil
 	}
 
-	host := m.create.host
 	m.create = nil
 
 	switch {
@@ -293,17 +301,13 @@ func (m *Model) created(msg createdMsg) tea.Cmd {
 		m.notice = msg.err.Error()
 	case msg.id != "":
 		return func() tea.Msg { return OpenSessionMsg{ID: msg.id} }
-	case host != "":
-		m.notice = "Created " + host + ":" + msg.item.Path
+	case msg.item.Host != "":
+		m.notice = "Created " + msg.item.Location()
 	default:
 		m.notice = "Created " + msg.item.Name
 	}
 
-	if host != "" {
-		return nil
-	}
-
-	return m.Reload(msg.item.Path)
+	return m.Reload(msg.item.Location())
 }
 
 // BeginRemove opens the removal preview for the selected checkout.
@@ -314,6 +318,11 @@ func (m *Model) BeginRemove(ctx context.Context) tea.Cmd {
 
 	item, ok := m.Selected()
 	if !ok {
+		return nil
+	}
+
+	if item.Host != "" {
+		m.notice = "Remote worktree removal is not supported."
 		return nil
 	}
 

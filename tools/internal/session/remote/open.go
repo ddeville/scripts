@@ -34,6 +34,21 @@ func displayName(s string) string {
 	}, s)
 }
 
+// ParseWorkspace reads the stable identity in a session's TM_REMOTE_WORKSPACE.
+// Local sessions have an empty identity.
+func ParseWorkspace(value string) Workspace {
+	return parseSession(value).Workspace
+}
+
+func parseSession(value string) remoteSession {
+	var s remoteSession
+	if value == "" || json.Unmarshal([]byte(value), &s) != nil || s.Connection == "" {
+		return remoteSession{}
+	}
+
+	return s
+}
+
 // Index by canonical path. A previous request is a hint for choosing a
 // connection, but the freshly resolved directory determines ownership.
 func matchingSessions(sessions []tmux.Session, host, request, name string) (map[string]remoteSession, remoteSession) {
@@ -42,9 +57,8 @@ func matchingSessions(sessions []tmux.Session, host, request, name string) (map[
 	var candidate remoteSession
 
 	for _, target := range sessions {
-		var s remoteSession
-		if target.Remote == "" || json.Unmarshal([]byte(target.Remote), &s) != nil ||
-			s.Host != host || s.Connection == "" || s.Name != cmp.Or(name, path.Base(s.Path)) {
+		s := parseSession(target.Remote)
+		if s.Host != host || s.Name != cmp.Or(name, path.Base(s.Path)) {
 			continue
 		}
 
@@ -65,9 +79,10 @@ func matchingSessions(sessions []tmux.Session, host, request, name string) (map[
 
 // Options names the workspace and selects how to start its initial windows.
 type Options struct {
-	Name string
-	Bare bool
-	Fork *ForkOptions
+	Name   string
+	Bare   bool
+	Fork   *ForkOptions
+	Resume bool
 }
 
 // ForkOptions starts the initial Codex window from a thread on the host.
@@ -86,6 +101,10 @@ func (o Options) initialProgram(role, dir string) []string {
 	case "codex":
 		if o.Fork != nil {
 			return session.CodexFork(dir, o.Fork.Thread, !o.Fork.UseSavedPermissions)
+		}
+
+		if o.Resume {
+			return []string{"codex", "resume"}
 		}
 
 		return []string{"codex"}
@@ -177,7 +196,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request string, 
 
 	created := s.target.ID == ""
 	if created {
-		s.workspace = workspace{Host: m.master.Host, Path: m.dir, Name: cmp.Or(options.Name, path.Base(m.dir))}
+		s.Workspace = Workspace{Host: m.master.Host, Path: m.dir, Name: cmp.Or(options.Name, path.Base(m.dir))}
 		s.Connection = m.master.ID
 		s.target.Name = "r/" + displayName(s.Name)
 	}

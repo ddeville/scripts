@@ -5,22 +5,22 @@ import (
 	"strings"
 )
 
-// InDirectory selects conversations in a local checkout or one of its subdirectories.
-func InDirectory(items []Agent, directory string) []Agent {
+// InDirectory selects conversations in a checkout or one of its subdirectories.
+func InDirectory(items []Agent, host, directory string) []Agent {
 	if directory == "" {
 		return nil
 	}
 
-	directory = canonicalDirectory(directory)
+	directory = canonicalDirectory(host, directory)
 
 	var matches []Agent
 
 	for _, item := range items {
-		if item.Host != "" || item.Cwd == "" {
+		if item.Host != host || item.Cwd == "" {
 			continue
 		}
 
-		relative, err := filepath.Rel(directory, canonicalDirectory(item.Cwd))
+		relative, err := filepath.Rel(directory, canonicalDirectory(host, item.Cwd))
 		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 			matches = append(matches, item)
 		}
@@ -29,7 +29,11 @@ func InDirectory(items []Agent, directory string) []Agent {
 	return matches
 }
 
-func canonicalDirectory(path string) string {
+func canonicalDirectory(host, path string) string {
+	if host != "" {
+		return filepath.Clean(path)
+	}
+
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved
 	}

@@ -17,7 +17,7 @@ func TestPlanRestoresMovedAndUnattachedSurvivors(t *testing.T) {
 	moved := s.prefix() + "editor-AAAAAAAAAAAAA"
 	first := s.prefix() + "shell-AAAAAAAAAAAAA"
 	second := s.prefix() + "shell-BBBBBBBBBBBBB"
-	other := workspace{Host: s.Host, Path: s.Path, Name: "other"}.prefix() + "repo-AAAAAAAAAAAAA"
+	other := Workspace{Host: s.Host, Path: s.Path, Name: "other"}.prefix() + "repo-AAAAAAAAAAAAA"
 	inventory := zmx.Inventory{moved: zmx.Detached, first: zmx.Detached, second: zmx.Detached, other: zmx.Attached}
 	p := tmux.Attachment{ID: "%4", SessionID: "$1", Host: s.Host, Connection: "old", Terminal: moved, Dead: true}
 

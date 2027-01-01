@@ -2,6 +2,7 @@ package worktrees
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -11,6 +12,7 @@ import (
 	agentui "github.com/ddeville/scripts/tools/cmd/tmux-agent-status/ui/agents"
 	"github.com/ddeville/scripts/tools/cmd/tmux-agent-status/ui/panel"
 	"github.com/ddeville/scripts/tools/internal/tui"
+	"github.com/ddeville/scripts/tools/internal/worktree"
 )
 
 func worktreeStateStyle(status string) (lipgloss.Style, string, string) {
@@ -45,14 +47,14 @@ func (m *Model) worktreeDetails(width int) string {
 		action = "to create repo / editor / Codex"
 	}
 
-	lines := panel.DetailHeader(item.Name, item.Path, style.Render(hint), action)
+	lines := panel.DetailHeader(item.Name, item.Location(), style.Render(hint), action)
 
 	if item.Note != "" {
 		lines = append(lines, "", tui.Heading.Render("Note"), tui.CleanText(item.Note))
 	}
 
 	var summary []string
-	for _, span := range m.agentSummary(item.Path) {
+	for _, span := range m.agentSummary(item) {
 		summary = append(summary, span.Style.Render(span.Text))
 	}
 
@@ -61,14 +63,14 @@ func (m *Model) worktreeDetails(width int) string {
 		"", tui.Heading.Render("Tmux session"), session,
 		"", tui.Heading.Render("Agents"), strings.Join(summary, tui.Muted.Render(" · ")))
 
-	for _, a := range agents.InDirectory(m.data.Agents, item.Path) {
+	for _, a := range agents.InDirectory(m.data.Agents, item.Host, item.Path) {
 		row := agentui.Row(a)
 		lines = append(lines, row.StatusStyle.Render(tui.CleanLine(row.Status))+" · "+tui.CleanLine(row.Title))
 	}
 
 	lines = append(lines, "", tui.Heading.Render("Changes"))
 
-	changes := m.changes[item.Path]
+	changes := item.Changes
 	switch {
 	case item.StatusError != "":
 		lines = append(lines, tui.Red.Render(tui.CleanLine(item.StatusError)))
@@ -86,7 +88,7 @@ func (m *Model) worktreeDetails(width int) string {
 	return ansi.Wrap(strings.Join(lines, "\n"), max(1, width), "")
 }
 
-func (m *Model) agentSummary(path string) []tui.TextSpan {
+func (m *Model) agentSummary(item worktree.Info) []tui.TextSpan {
 	if m.data.Err != nil {
 		return []tui.TextSpan{{Text: "Agent status unavailable", Style: tui.Red}}
 	}
@@ -97,7 +99,7 @@ func (m *Model) agentSummary(path string) []tui.TextSpan {
 
 	counts := map[string]int{}
 
-	for _, a := range agents.InDirectory(m.data.Agents, path) {
+	for _, a := range agents.InDirectory(m.data.Agents, item.Host, item.Path) {
 		state := "unknown"
 
 		switch a.State {
@@ -143,20 +145,31 @@ func (m *Model) View() string {
 }
 
 // Summary shows the managed worktree directory.
-func (m *Model) Summary() string { return tui.Muted.Render(tui.ShortPath(m.root)) }
+func (m *Model) Summary() string {
+	summary := tui.ShortPath(m.root)
+	if item, ok := m.Selected(); ok && item.Host != "" {
+		summary = tui.CleanLine(item.Host + ":" + path.Dir(path.Dir(item.Path)))
+	}
+
+	if m.pendingHosts > 0 {
+		summary += " · Checking remote worktrees…"
+	}
+
+	return tui.Muted.Render(summary)
+}
 
 // Message renders discovery errors or operation notices for the app footer.
 func (m *Model) Message(notice string) string {
-	if m.treeError != "" {
-		return tui.Red.Render(tui.SingleLine(m.treeError))
-	}
-
 	if notice == "" {
 		notice = m.notice
 	}
 
 	if notice != "" {
 		return tui.Muted.Render(tui.CleanLine(notice))
+	}
+
+	if m.treeError != "" {
+		return tui.Red.Render(tui.SingleLine(m.treeError))
 	}
 
 	return ""

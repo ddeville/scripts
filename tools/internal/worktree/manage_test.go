@@ -56,8 +56,18 @@ exec sh -c "$1"
 		t.Fatalf("new checkout at %s, want main at %s", got, want)
 	}
 
-	if testgit.Run(t, item.Path, "status", "--porcelain") != "" || testgit.Run(t, source, "status", "--porcelain") != "?? draft" {
+	if testgit.Run(t, source, "status", "--porcelain") != "?? draft" {
 		t.Fatal("uncommitted changes must stay in the source checkout")
+	}
+
+	// A Git-only checkout must be discoverable without a tmux session.
+	items, err := worktree.DiscoverRemote(t.Context(), master)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(items) != 1 || items[0].Location() != item.Location() || items[0].Branch != item.Branch || items[0].Status != "clean" {
+		t.Fatalf("expected the clean remote branch, got %+v", items)
 	}
 }
 

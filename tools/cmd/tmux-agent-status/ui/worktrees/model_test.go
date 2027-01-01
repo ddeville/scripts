@@ -1,0 +1,44 @@
+//nolint:testpackage // Deliver picker results in the order they arrive during a refresh.
+package worktrees
+
+import (
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/ddeville/scripts/tools/internal/sshmux"
+	"github.com/ddeville/scripts/tools/internal/tui"
+	"github.com/ddeville/scripts/tools/internal/worktree"
+)
+
+func TestRemoteSelectionDuringRefresh(t *testing.T) {
+	t.Parallel()
+
+	local := worktree.Info{Repo: "api", Name: "side", Path: "/src/worktrees/api/side"}
+	dev := local
+	dev.Host = "devbox"
+
+	m := New(t.TempDir(), "", &tui.Tasks{})
+	m.SetSize(100, 24)
+
+	masters := map[string]sshmux.Master{dev.Host: {Host: dev.Host}}
+
+	m.Update(t.Context(), treeLoadedMsg{items: []worktree.Info{local}})
+	m.Update(t.Context(), treeSessionsMsg{masters: masters, generation: m.treeGeneration})
+	m.Update(t.Context(), remoteLoadedMsg{host: dev.Host, items: []worktree.Info{dev}, generation: m.treeGeneration})
+	m.Update(t.Context(), tea.KeyPressMsg{Code: 'j', Text: "j"})
+
+	// Enter must still target the devbox while only the local refresh has
+	// finished. A path-only selection would silently open the local copy.
+	location := m.Panel.List.SelectedID()
+	m.Update(t.Context(), treeLoadedMsg{items: []worktree.Info{local}, path: location})
+	m.Update(t.Context(), treeSessionsMsg{masters: masters, generation: m.treeGeneration})
+
+	if selected, ok := m.Selected(); !ok || selected.Host != dev.Host {
+		t.Fatalf("Enter during refresh would open %+v", selected)
+	}
+
+	if cmd := m.BeginRemove(t.Context()); cmd != nil || m.Modal() {
+		t.Fatal("remote selection started local worktree removal")
+	}
+}
