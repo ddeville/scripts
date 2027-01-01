@@ -29,7 +29,6 @@ type remoteSession struct {
 
 	Request    string `json:"request"`
 	Connection string `json:"connection"`
-	Helper     string `json:"helper"`
 	Agent      string `json:"agent,omitempty"`
 	target     tmux.Session
 }

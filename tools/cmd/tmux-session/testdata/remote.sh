@@ -116,12 +116,7 @@ signed_out() { grep -q "^$repo .* 1 1 " <<<"$(panes)"; }
 ended() { [[ $(panes | grep -c ' 1  1$') == 3 ]]; }
 disconnect() { ssh -S "$socket" -O exit fixture; }
 
-# Opening the same workspace after moving the helper must refresh the
-# hooks of existing panes, even when the tmux server still has its old PATH.
-mkdir "$root/previous"
-cp "$bindir/tmux-remote-pane" "$root/previous/"
-PATH="$root/previous:$PATH" open project
-mv "$root/previous" "$root/retired"
+open project
 [[ $(tmux display-message -p -t %0 '#{session_name} #{@tm_host}') == 'r/project fixture' ]]
 original=$(panes)
 pid=$(tmux display-message -p -t %0 '#{pane_pid}')

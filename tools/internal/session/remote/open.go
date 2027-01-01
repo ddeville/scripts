@@ -150,10 +150,21 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 		s.target.Name = "r/" + displayName(s.Name)
 	}
 
-	helperChanged := s.Helper != helper
-	s.Helper = helper
 	s.target.Path = s.Path
 	s.Request, s.Agent = request, os.Getenv("SSH_AUTH_SOCK")
+
+	meta, err := json.Marshal(s)
+	if err != nil {
+		return tmux.Session{}, false, fmt.Errorf("encode workspace: %w", err)
+	}
+
+	if !created && s.target.Remote != string(meta) {
+		if err := tmux.SetRemote(ctx, s.target.ID, string(meta)); err != nil {
+			return tmux.Session{}, false, fmt.Errorf("update workspace: %w", err)
+		}
+	}
+
+	s.target.Remote = string(meta)
 
 	panes, err := tmux.Attachments(ctx, "")
 	if err != nil {
@@ -172,35 +183,12 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 
 	prefix := s.prefix()
 	for _, p := range panes {
-		if p.Host != s.Host || !strings.HasPrefix(p.Terminal, prefix) {
-			continue
-		}
-
-		if helperChanged {
-			if err := p.SetReconnect(ctx, reconnectCommand(helper, p.Host, p.Connection)); err != nil {
-				return tmux.Session{}, false, fmt.Errorf("update reconnect hook for %s: %w", p.ID, err)
-			}
-		}
-
-		if p.Agent != s.Agent {
+		if p.Host == s.Host && strings.HasPrefix(p.Terminal, prefix) && p.Agent != s.Agent {
 			if err := p.SetAgent(ctx, s.Agent); err != nil {
 				return tmux.Session{}, false, fmt.Errorf("update agent for %s: %w", p.ID, err)
 			}
 		}
 	}
-
-	meta, err := json.Marshal(s)
-	if err != nil {
-		return tmux.Session{}, false, fmt.Errorf("encode workspace: %w", err)
-	}
-
-	if !created && s.target.Remote != string(meta) {
-		if err := tmux.SetRemote(ctx, s.target.ID, string(meta), shellCommand(helper)); err != nil {
-			return tmux.Session{}, false, fmt.Errorf("update workspace: %w", err)
-		}
-	}
-
-	s.target.Remote = string(meta)
 
 	// A moved pane can outlive its original session. Reattach it under its
 	// original master without holding two management locks at once.
@@ -219,7 +207,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 	m.close()
 
 	for connection, windows := range moved {
-		startErr = errors.Join(startErr, s.resumeMoved(ctx, connection, windows))
+		startErr = errors.Join(startErr, s.resumeMoved(ctx, connection, windows, helper))
 	}
 
 	if len(plan.deferred) > 0 {
@@ -250,7 +238,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 	return s.target, created, nil
 }
 
-func (s remoteSession) resumeMoved(ctx context.Context, connection string, windows []window) error {
+func (s remoteSession) resumeMoved(ctx context.Context, connection string, windows []window, helper string) error {
 	master, err := sshmux.ForSession(s.Host, connection)
 	if err != nil {
 		return fmt.Errorf("find original connection: %w", err)
@@ -266,7 +254,7 @@ func (s remoteSession) resumeMoved(ctx context.Context, connection string, windo
 		return err
 	}
 
-	_, err = m.startPanes(ctx, nil, windows, s.Helper)
+	_, err = m.startPanes(ctx, nil, windows, helper)
 
 	return err
 }

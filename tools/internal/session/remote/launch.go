@@ -114,14 +114,6 @@ func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply 
 	}
 }
 
-func shellCommand(helper string) string {
-	return "exec " + shell.Join(helper, "attach", "shell")
-}
-
-func reconnectCommand(helper, host, connection string) string {
-	return "exec " + shell.Join(helper, "reconnect", host, connection)
-}
-
 func createRemote(ctx context.Context, target *tmux.Session, role string, command ...string) error {
 	// Only allocating a session name and starting tmux require the local lock.
 	openLock, err := lock.Open(ctx)
@@ -137,7 +129,9 @@ func createRemote(ctx context.Context, target *tmux.Session, role string, comman
 
 	target.Name = tmux.AvailableName(sessions, target.Name)
 
-	target.ID, err = tmux.NewRemoteSession(ctx, *target, role, shellCommand(command[0]), command...)
+	defaultCommand := "exec " + shell.Join(command[0], "attach", "shell")
+
+	target.ID, err = tmux.NewRemoteSession(ctx, *target, role, defaultCommand, command...)
 	if err != nil {
 		return fmt.Errorf("create remote session: %w", err)
 	}

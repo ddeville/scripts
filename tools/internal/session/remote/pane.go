@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/tui"
@@ -128,8 +129,13 @@ func runPane(ctx context.Context, requested string, ready func(string)) (int, er
 	var project, reconnect string
 
 	if panes[id].Terminal == "" {
+		helper, err := os.Executable()
+		if err != nil {
+			return failure, fmt.Errorf("locate tmux-remote-pane: %w", err)
+		}
+
 		project = displayName(path.Base(w.Path))
-		reconnect = reconnectCommand(w.Helper, master.Host, master.ID)
+		reconnect = "exec " + shell.Join(helper, "reconnect", master.Host, master.ID)
 	}
 
 	// Record before launching. An ambiguous failure can only reattach here.
