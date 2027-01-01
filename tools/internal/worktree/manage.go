@@ -29,9 +29,18 @@ type CreateOptions struct {
 	NoTmux    bool
 }
 
+func (o CreateOptions) branch() (string, error) {
+	if o.Name == "" || o.Name == "." || o.Name == ".." || filepath.Base(o.Name) != o.Name {
+		return "", errInvalidName
+	}
+
+	return "damien/cw/" + o.Name, nil
+}
+
 func createWorktree(ctx context.Context, root string, options CreateOptions) (Info, error) {
-	if options.Name == "" || options.Name == "." || options.Name == ".." || filepath.Base(options.Name) != options.Name {
-		return Info{}, errInvalidName
+	branch, err := options.branch()
+	if err != nil {
+		return Info{}, err
 	}
 
 	source, main, err := git.Locate(ctx, options.Directory)
@@ -71,7 +80,6 @@ func createWorktree(ctx context.Context, root string, options CreateOptions) (In
 		return Info{}, fmt.Errorf("%w: %s", os.ErrExist, path)
 	}
 
-	branch := "damien/cw/" + options.Name
 	if err := git.AddWorktree(ctx, source, path, branch, commit); err != nil {
 		return Info{}, fmt.Errorf("add worktree: %w", err)
 	}

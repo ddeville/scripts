@@ -42,8 +42,8 @@ func (m *Model) createView(width, rows int) string {
 		focusLine = len(lines)
 	}
 
-	conversation := form.forkTitle
-	if form.forkID == "" {
+	conversation := form.fork.Title
+	if form.fork.ID == "" {
 		conversation = "Choose in Codex"
 	}
 
@@ -81,7 +81,10 @@ func (m *Model) createView(width, rows int) string {
 		lines = append(lines, tui.Muted.Render("Branch  ")+tui.CleanLine("damien/cw/"+form.inputs[0].Value()))
 	}
 
-	lines = append(lines, tui.Muted.Render("Root    ")+tui.ShortPath(m.root))
+	if form.host == "" {
+		lines = append(lines, tui.Muted.Render("Root    ")+tui.ShortPath(m.root))
+	}
+
 	start := max(0, focusLine-max(1, rows-1)+1)
 
 	return panel.ClipLines(strings.Join(lines[start:], "\n"), rows, width)
@@ -149,7 +152,12 @@ func (m *Model) Form() (FormView, bool) {
 	var summary, toolbar, body, footer, help string
 	if m.create != nil {
 		summary = "Create from a committed base; local changes stay in the source."
+
 		toolbar = "New worktree"
+		if m.create.host != "" {
+			toolbar += " on " + tui.CleanLine(m.create.host)
+		}
+
 		title := "New worktree"
 		footer = "Enter create · Esc cancel · Tab ↑/↓ fields · Space toggle"
 

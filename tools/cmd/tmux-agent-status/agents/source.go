@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,39 @@ func splitID(id string) (host, thread string) {
 	return "", id
 }
 
+// ThreadID is the identifier understood by Codex on the agent's host.
+func (a Agent) ThreadID() string {
+	_, thread := splitID(a.ID)
+
+	return thread
+}
+
+func (s source) master() (sshmux.Master, error) {
+	master, err := sshmux.ForSession(s.host, s.connection)
+	if err != nil {
+		return sshmux.Master{}, fmt.Errorf("find SSH master: %w", err)
+	}
+
+	return master, nil
+}
+
+// RemoteMaster finds a live connection to the same host as the selected agent.
+// Recheck at submission because panes may have moved or reconnected.
+func RemoteMaster(ctx context.Context, host string) (sshmux.Master, error) {
+	panes, err := scanPanes(ctx, "")
+	if err != nil {
+		return sshmux.Master{}, err
+	}
+
+	for _, pane := range panes {
+		if pane.source.host == host {
+			return pane.source.master()
+		}
+	}
+
+	return sshmux.Master{}, fmt.Errorf("%w: no active Codex pane on %s", os.ErrNotExist, host)
+}
+
 func sources(panes []agentPane) map[source][]agentPane {
 	result := make(map[source][]agentPane)
 	masters := make(map[string]source)
@@ -67,9 +101,9 @@ func (s source) query(ctx context.Context, probe bool, use func(*codex.Client, b
 		return use(client, true)
 	}
 
-	master, err := sshmux.ForSession(s.host, s.connection)
+	master, err := s.master()
 	if err != nil {
-		return fmt.Errorf("find SSH master: %w", err)
+		return err
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

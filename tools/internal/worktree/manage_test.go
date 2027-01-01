@@ -9,12 +9,61 @@ import (
 
 	"github.com/ddeville/scripts/tools/internal/git"
 	"github.com/ddeville/scripts/tools/internal/git/testgit"
+	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/worktree"
 )
 
+func TestRemoteCreateFromDirtyWorktree(t *testing.T) {
+	main, source := worktreeFixture(t, false)
+	testgit.Run(t, source, "commit", "--allow-empty", "-m", "Topic only")
+
+	if err := os.WriteFile(filepath.Join(source, "draft"), []byte("in progress"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run the actual remote command against Git, with a separate checkout root.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const ssh = `#!/bin/sh
+while [ "$#" -gt 1 ]; do shift; done
+exec sh -c "$1"
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(ssh), 0o700); err != nil { // #nosec G306 -- Private executable test fixture.
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_SRC_WORKTREE_DIR", filepath.Join(dir, "devbox trees"))
+
+	master := sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
+	options := worktree.CreateOptions{Directory: source, Name: "side", Base: "main", NoTmux: true}
+
+	item, _, err := worktree.CreateRemote(t.Context(), master, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if item.Path != filepath.Join(dir, "devbox trees", filepath.Base(main), "side") {
+		t.Fatalf("checkout grouped under the wrong repository: %s", item.Path)
+	}
+
+	want := testgit.Run(t, main, "rev-parse", "HEAD")
+	if got := testgit.Run(t, item.Path, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("new checkout at %s, want main at %s", got, want)
+	}
+
+	if testgit.Run(t, item.Path, "status", "--porcelain") != "" || testgit.Run(t, source, "status", "--porcelain") != "?? draft" {
+		t.Fatal("uncommitted changes must stay in the source checkout")
+	}
+}
+
 func TestRemovalRechecksWorktree(t *testing.T) {
 	t.Run("untracked file", func(t *testing.T) {
-		_, path := removalFixture(t, false)
+		_, path := worktreeFixture(t, false)
 		plan := planRemoval(t, path)
 		file := filepath.Join(path, "work.txt")
 
@@ -37,14 +86,14 @@ func TestRemovalRechecksWorktree(t *testing.T) {
 	})
 
 	t.Run("new unmerged commit", func(t *testing.T) {
-		_, path := removalFixture(t, false)
+		_, path := worktreeFixture(t, false)
 		plan := planRemoval(t, path)
 		testgit.Run(t, path, "commit", "--allow-empty", "-m", "Unmerged work")
 		expectRefusal(t, plan, git.ErrNotMerged)
 	})
 
 	t.Run("base moved", func(t *testing.T) {
-		main, path := removalFixture(t, false)
+		main, path := worktreeFixture(t, false)
 		testgit.Run(t, path, "commit", "--allow-empty", "-m", "Shared commit")
 		testgit.Run(t, main, "branch", "base", "topic")
 
@@ -55,7 +104,7 @@ func TestRemovalRechecksWorktree(t *testing.T) {
 }
 
 func TestRemovalPreservesSharedCommit(t *testing.T) {
-	main, path := removalFixture(t, false)
+	main, path := worktreeFixture(t, false)
 	testgit.Run(t, path, "commit", "--allow-empty", "-m", "Shared commit")
 	testgit.Run(t, main, "branch", "base", "topic")
 	commit := testgit.Run(t, path, "rev-parse", "HEAD")
@@ -68,7 +117,7 @@ func TestRemovalPreservesSharedCommit(t *testing.T) {
 }
 
 func TestRemovalRequiresForceForUnmergedBranch(t *testing.T) {
-	_, path := removalFixture(t, false)
+	_, path := worktreeFixture(t, false)
 	testgit.Run(t, path, "commit", "--allow-empty", "-m", "Unmerged work")
 	item := worktree.Info{Path: path}
 
@@ -125,7 +174,7 @@ func expectRemoval(t *testing.T, plan worktree.Removal) {
 }
 
 func TestRemovalPreservesUnmergedDetachedCommit(t *testing.T) {
-	_, path := removalFixture(t, true)
+	_, path := worktreeFixture(t, true)
 
 	plan := planRemoval(t, path)
 
@@ -147,7 +196,7 @@ func TestRemovalPreservesUnmergedDetachedCommit(t *testing.T) {
 	}
 }
 
-func removalFixture(t *testing.T, detached bool) (string, string) {
+func worktreeFixture(t *testing.T, detached bool) (string, string) {
 	t.Helper()
 
 	testgit.Isolate(t)
