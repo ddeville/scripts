@@ -102,15 +102,12 @@ func (p Attachment) Record(ctx context.Context, project, reconnect string) error
 	}
 
 	if project != "" {
-		retry := commandLine("run-shell", "-b", literalFormat(reconnect))
-		hook := commandLine("if-shell", "-F", "#{==:#{pane_dead_status},255}", retry)
-
 		args = append(args, ";", "set-option", "-p", "-t", p.ID, "@tm_host", literalArg(p.Host), ";",
 			"set-option", "-p", "-t", p.ID, "@tm_connection", literalArg(p.Connection), ";",
 			"set-option", "-p", "-t", p.ID, "@tm_agent", strconv.Quote(p.Agent), ";",
 			"set-option", "-p", "-t", p.ID, "@tm_project", literalArg(project), ";",
 			"set-option", "-p", "-t", p.ID, "@tm_terminal", literalArg(p.Terminal), ";",
-			"set-hook", "-p", "-t", p.ID, "pane-died", hook)
+			"set-hook", "-p", "-t", p.ID, "pane-died", reconnectHook(reconnect))
 	}
 
 	_, err := run(ctx, args...)
@@ -118,9 +115,21 @@ func (p Attachment) Record(ctx context.Context, project, reconnect string) error
 	return err
 }
 
-// SetRemote updates the workspace inherited by future windows and splits.
-func SetRemote(ctx context.Context, session, metadata string) error {
-	_, err := run(ctx, "set-environment", "-t", session, RemoteEnv, literalArg(metadata))
+func reconnectHook(reconnect string) string {
+	retry := commandLine("run-shell", "-b", literalFormat(reconnect))
+	return commandLine("if-shell", "-F", "#{==:#{pane_dead_status},255}", retry)
+}
+
+// SetReconnect updates the recovery command without restarting the pane.
+func (p Attachment) SetReconnect(ctx context.Context, reconnect string) error {
+	return p.change(ctx, commandLine("set-hook", "-p", "-t", p.ID, "pane-died", reconnectHook(reconnect)))
+}
+
+// SetRemote updates the workspace and command for future windows and splits.
+func SetRemote(ctx context.Context, session, metadata, defaultCommand string) error {
+	_, err := run(ctx, "set-option", "-t", session, "default-command", literalArg(defaultCommand), ";",
+		"set-environment", "-t", session, RemoteEnv, literalArg(metadata))
+
 	return err
 }
 

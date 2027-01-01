@@ -25,7 +25,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Building the workstation tools and SSH image"
-go build -o "$root/bin/" ./cmd/devbox-bootstrap ./cmd/tmux-session ./cmd/tmux-agent-status
+go build -o "$root/bin/" ./cmd/devbox-bootstrap ./cmd/tmux-session ./cmd/tmux-remote-pane ./cmd/tmux-agent-status
 image=$(docker build -q - <cmd/devbox-bootstrap/testdata/Dockerfile)
 
 # Keep the workstation's Go caches for the cross-built helper and let bootstrap
@@ -100,6 +100,7 @@ test -L .config/ripgrep
     and test (command -s g) = "$HOME/.local/bin/g"
     and wt list --json >/dev/null
     and not command -q tmux-session
+    and not command -q tmux-remote-pane
 '
 .local/bin/nvim --headless \
   +'lua if vim.v.errmsg == "" and vim.g.nvim_offline and require("lazy").stats().loaded > 1 then vim.cmd("qa!") end' \

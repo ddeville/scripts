@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,15 +19,12 @@ import (
 )
 
 // Give sshd the real requests in order, with the management slot occupied.
-func (m *management) startPanes(ctx context.Context, target *tmux.Session, windows []window) (bool, error) {
+func (m *management) startPanes(ctx context.Context, target *tmux.Session, windows []window, helper string) (bool, error) {
 	if len(windows) == 0 {
 		return false, nil
 	}
 
-	helper, err := os.Executable()
-	if err != nil {
-		return false, fmt.Errorf("locate tmux-session: %w", err)
-	}
+	var err error
 
 	ids := make([]string, 0, len(windows))
 	for i, win := range windows {
@@ -76,7 +72,7 @@ func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply 
 
 	defer func() { _ = listener.Close() }()
 
-	command := []string{helper, "--remote-pane", cmp.Or(w.terminal, w.role), "--pane-reply", reply}
+	command := []string{helper, "attach", cmp.Or(w.terminal, w.role), "--reply", reply}
 	switch {
 	case w.pane.ID != "":
 		err = w.pane.Resume(ctx, command...)
@@ -118,6 +114,14 @@ func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply 
 	}
 }
 
+func shellCommand(helper string) string {
+	return "exec " + shell.Join(helper, "attach", "shell")
+}
+
+func reconnectCommand(helper, host, connection string) string {
+	return "exec " + shell.Join(helper, "reconnect", host, connection)
+}
+
 func createRemote(ctx context.Context, target *tmux.Session, role string, command ...string) error {
 	// Only allocating a session name and starting tmux require the local lock.
 	openLock, err := lock.Open(ctx)
@@ -133,9 +137,7 @@ func createRemote(ctx context.Context, target *tmux.Session, role string, comman
 
 	target.Name = tmux.AvailableName(sessions, target.Name)
 
-	defaultCommand := "exec " + shell.Join(command[0], "--remote-pane", "shell")
-
-	target.ID, err = tmux.NewRemoteSession(ctx, *target, role, defaultCommand, command...)
+	target.ID, err = tmux.NewRemoteSession(ctx, *target, role, shellCommand(command[0]), command...)
 	if err != nil {
 		return fmt.Errorf("create remote session: %w", err)
 	}

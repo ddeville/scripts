@@ -135,7 +135,14 @@ func (m *management) recoverPanes(ctx context.Context) error {
 		}
 	}
 
-	if _, err := m.startPanes(ctx, nil, plan.start); err != nil {
+	// The hook runs tmux-remote-pane by absolute path. The tmux server's
+	// PATH can differ from the workstation shell that opened the session.
+	helper, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate tmux-remote-pane: %w", err)
+	}
+
+	if _, err := m.startPanes(ctx, nil, plan.start, helper); err != nil {
 		return err
 	}
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"strings"
 	"time"
@@ -67,6 +68,11 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 		return tmux.Session{}, false, fmt.Errorf("%w: expected an SSH host and remote path", os.ErrInvalid)
 	}
 
+	helper, err := exec.LookPath("tmux-remote-pane")
+	if err != nil {
+		return tmux.Session{}, false, fmt.Errorf("locate tmux-remote-pane: %w", err)
+	}
+
 	if request == "~" {
 		request = "."
 	}
@@ -111,7 +117,7 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 
 		owner := known[m.dir]
 		if err == nil && owner.target.ID == candidate.target.ID {
-			return owner.open(ctx, m, request, name, bare)
+			return owner.open(ctx, m, request, name, bare, helper)
 		}
 
 		m.close()
@@ -130,7 +136,7 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 	return tmux.Session{}, false, fmt.Errorf("%w: remote workspace changed while opening %s", os.ErrInvalid, request)
 }
 
-func (s remoteSession) open(ctx context.Context, m *management, request, name string, bare bool) (tmux.Session, bool, error) {
+func (s remoteSession) open(ctx context.Context, m *management, request, name string, bare bool, helper string) (tmux.Session, bool, error) {
 	defer m.close()
 
 	if !path.IsAbs(m.dir) || !utf8.ValidString(m.dir) {
@@ -144,21 +150,10 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 		s.target.Name = "r/" + displayName(s.Name)
 	}
 
+	helperChanged := s.Helper != helper
+	s.Helper = helper
 	s.target.Path = s.Path
 	s.Request, s.Agent = request, os.Getenv("SSH_AUTH_SOCK")
-
-	meta, err := json.Marshal(s)
-	if err != nil {
-		return tmux.Session{}, false, fmt.Errorf("encode workspace: %w", err)
-	}
-
-	if !created && s.target.Remote != string(meta) {
-		if err := tmux.SetRemote(ctx, s.target.ID, string(meta)); err != nil {
-			return tmux.Session{}, false, fmt.Errorf("update workspace: %w", err)
-		}
-	}
-
-	s.target.Remote = string(meta)
 
 	panes, err := tmux.Attachments(ctx, "")
 	if err != nil {
@@ -177,12 +172,35 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 
 	prefix := s.prefix()
 	for _, p := range panes {
-		if p.Host == s.Host && strings.HasPrefix(p.Terminal, prefix) && p.Agent != s.Agent {
+		if p.Host != s.Host || !strings.HasPrefix(p.Terminal, prefix) {
+			continue
+		}
+
+		if helperChanged {
+			if err := p.SetReconnect(ctx, reconnectCommand(helper, p.Host, p.Connection)); err != nil {
+				return tmux.Session{}, false, fmt.Errorf("update reconnect hook for %s: %w", p.ID, err)
+			}
+		}
+
+		if p.Agent != s.Agent {
 			if err := p.SetAgent(ctx, s.Agent); err != nil {
 				return tmux.Session{}, false, fmt.Errorf("update agent for %s: %w", p.ID, err)
 			}
 		}
 	}
+
+	meta, err := json.Marshal(s)
+	if err != nil {
+		return tmux.Session{}, false, fmt.Errorf("encode workspace: %w", err)
+	}
+
+	if !created && s.target.Remote != string(meta) {
+		if err := tmux.SetRemote(ctx, s.target.ID, string(meta), shellCommand(helper)); err != nil {
+			return tmux.Session{}, false, fmt.Errorf("update workspace: %w", err)
+		}
+	}
+
+	s.target.Remote = string(meta)
 
 	// A moved pane can outlive its original session. Reattach it under its
 	// original master without holding two management locks at once.
@@ -197,7 +215,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 		}
 	}
 
-	started, startErr := m.startPanes(ctx, &s.target, primary)
+	started, startErr := m.startPanes(ctx, &s.target, primary, helper)
 	m.close()
 
 	for connection, windows := range moved {
@@ -248,7 +266,7 @@ func (s remoteSession) resumeMoved(ctx context.Context, connection string, windo
 		return err
 	}
 
-	_, err = m.startPanes(ctx, nil, windows)
+	_, err = m.startPanes(ctx, nil, windows, s.Helper)
 
 	return err
 }
