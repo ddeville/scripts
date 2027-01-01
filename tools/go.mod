@@ -14,6 +14,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/ulikunitz/xz v0.5.18
 	go.yaml.in/yaml/v3 v3.0.6
+	golang.org/x/sys v0.51.0
 	tailscale.com v1.106.8
 )
 
@@ -52,6 +53,5 @@ require (
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.zx2c4.com/wireguard/windows v1.1.1 // indirect
 )

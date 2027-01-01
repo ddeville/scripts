@@ -13,10 +13,11 @@ import (
 )
 
 // One operation owns the management slot from inventory through pane admission.
-// The lock also serializes starting a master and electing a recovery job.
+// The connection lock also serializes starting a replacement master.
 type management struct {
 	master    sshmux.Master
 	lock      *os.File
+	cancel    context.CancelFunc
 	channel   *sshmux.Control
 	dir       string
 	inventory zmx.Inventory
@@ -31,19 +32,17 @@ func acquire(ctx context.Context, master sshmux.Master) (*management, error) {
 	return &management{master: master, lock: connLock}, nil
 }
 
-func (m *management) closeChannel() {
-	if m.channel != nil {
-		_ = m.channel.Close()
-		m.channel = nil
-		m.inventory = nil
-	}
-}
-
 func (m *management) close() {
-	m.closeChannel()
-
 	if m.lock == nil {
 		return
+	}
+
+	if m.channel != nil {
+		_ = m.channel.Close()
+	}
+
+	if m.cancel != nil {
+		m.cancel()
 	}
 
 	_ = m.lock.Close()

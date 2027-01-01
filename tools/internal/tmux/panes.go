@@ -81,12 +81,14 @@ func ServerID(ctx context.Context) (string, error) {
 	return strings.TrimSuffix(id, "\n"), nil
 }
 
-// ListPanes reads all panes and the requested marker in one call.
+// ListPanes skips reconnecting panes whose titles still identify the last
+// attached thread. Read the requested marker in the same call.
 // A nonempty server ID pins a long-lived caller to its original server.
 func ListPanes(ctx context.Context, server, marker string) ([]Pane, error) {
 	format := "#{pane_id}\t#{session_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{" + marker + "}\t#{pane_current_command}\t#{pane_title}"
 
-	output, err := run(ctx, "-N", "-u", "display-message", "-p", serverFormat, ";", "list-panes", "-a", "-F", format)
+	output, err := run(ctx, "-N", "-u", "display-message", "-p", serverFormat, ";",
+		"list-panes", "-a", "-f", "#{?@tm_reconnecting,0,1}", "-F", format)
 	if err != nil {
 		return nil, fmt.Errorf("read tmux panes: %w", err)
 	}

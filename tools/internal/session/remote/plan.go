@@ -53,17 +53,8 @@ func (w *window) inSession(id string) bool {
 
 var roles = []string{"repo", "editor", "codex", "shell"}
 
-type planMode uint8
-
-const (
-	openProject planMode = iota
-	openBare
-	reconnectOnly
-)
-
 // An explicit open reconciles the entire workspace, including moved panes.
-// A recovery job may only resume interrupted panes on its own connection.
-func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inventory, mode planMode) (plan, error) {
+func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inventory, bare bool) (plan, error) {
 	var result plan
 
 	prefix := s.prefix()
@@ -71,15 +62,7 @@ func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inve
 	moved := false
 
 	for _, p := range panes {
-		if p.Host != s.Host || zmx.Role(p.Terminal) == "" {
-			continue
-		}
-
-		if mode == reconnectOnly {
-			if !s.interrupted(p) {
-				continue
-			}
-		} else if !strings.HasPrefix(p.Terminal, prefix) {
+		if p.Host != s.Host || !strings.HasPrefix(p.Terminal, prefix) || zmx.Role(p.Terminal) == "" {
 			continue
 		}
 
@@ -104,38 +87,36 @@ func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inve
 		}
 	}
 
-	if mode != reconnectOnly {
-		for id, state := range inventory {
-			if !strings.HasPrefix(id, prefix) || attached[id] {
-				continue
-			}
-
-			role := zmx.Role(id)
-			if role == "" {
-				return plan{}, fmt.Errorf("%w: invalid remote terminal ID", os.ErrInvalid)
-			}
-
-			if state == zmx.Unreachable {
-				result.deferred = append(result.deferred, id)
-				continue
-			}
-
-			result.start = append(result.start, window{role: role, terminal: id})
+	for id, state := range inventory {
+		if !strings.HasPrefix(id, prefix) || attached[id] {
+			continue
 		}
 
-		switch {
-		case !result.live && !moved && len(result.start) == 0 && len(result.deferred) == 0:
-			result.rebuild = true
-			if mode == openBare {
-				result.start = []window{{role: "shell"}}
-			} else {
-				result.start = []window{{role: "repo"}, {role: "editor"}, {role: "codex"}}
-			}
-		case !result.live && (moved || len(result.start) != 0):
-			// Moved panes remain in their new homes. Leave a usable window here too.
-			if !slices.ContainsFunc(result.start, func(w window) bool { return w.inSession(s.target.ID) }) {
-				result.start = append(result.start, window{role: "shell"})
-			}
+		role := zmx.Role(id)
+		if role == "" {
+			return plan{}, fmt.Errorf("%w: invalid remote terminal ID", os.ErrInvalid)
+		}
+
+		if state == zmx.Unreachable {
+			result.deferred = append(result.deferred, id)
+			continue
+		}
+
+		result.start = append(result.start, window{role: role, terminal: id})
+	}
+
+	switch {
+	case !result.live && !moved && len(result.start) == 0 && len(result.deferred) == 0:
+		result.rebuild = true
+		if bare {
+			result.start = []window{{role: "shell"}}
+		} else {
+			result.start = []window{{role: "repo"}, {role: "editor"}, {role: "codex"}}
+		}
+	case !result.live && (moved || len(result.start) != 0):
+		// Moved panes remain in their new homes. Leave a usable window here too.
+		if !slices.ContainsFunc(result.start, func(w window) bool { return w.inSession(s.target.ID) }) {
+			result.start = append(result.start, window{role: "shell"})
 		}
 	}
 
