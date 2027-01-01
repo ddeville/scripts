@@ -134,16 +134,14 @@ request_close() {
 }
 
 thread=12345678-1234-1234-1234-123456789012
-"$root/fork" fixture project "$thread"
+socket=$("$root/fork" fixture project "$thread")
+[[ -S $socket && $(tail -1 "$root/calls") == "$socket" ]]
 [[ $(tmux display-message -p -t r/project '#{window_name}') == codex ]]
 [[ $(tmux display-message -p -t %0 '#{session_name} #{@tm_host}') == 'r/project fixture' ]]
 original=$(panes)
 wrappers() { tmux list-panes -a -F '#{pane_id} #{pane_pid}' | sort; }
 original_wrappers=$(wrappers)
 [[ $(wc -l <<<"$original") == 3 ]]
-sockets=("$XDG_CACHE_HOME"/tmux-session/ssh-*)
-socket=${sockets[0]}
-[[ -S $socket ]]
 
 # A path with a different spelling must resolve to this same workspace.
 ln -s project "$root/server/project's alias"
@@ -188,7 +186,8 @@ wait_for partial
 configure host 4 empty
 disconnect
 wait_for ended
-"$root/fork" fixture project ""
+unused=$("$root/fork" fixture project "")
+[[ ! -S $unused && -S $socket ]]
 [[ $(panes | grep -c ' live$') == 3 ]]
 [[ $(tmux display-message -p -t r/project '#{window_name}') == codex ]]
 picker_started() { grep -q '^--all$' "$root/server/forks"; }

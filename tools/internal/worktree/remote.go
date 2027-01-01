@@ -12,6 +12,7 @@ import (
 	"github.com/ddeville/scripts/tools/internal/session/remote"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
+	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 // CreateOnHost prepares a new workspace without requiring an existing session.
@@ -25,44 +26,54 @@ func CreateOnHost(ctx context.Context, host, root string, options CreateOptions)
 		return Info{}, "", fmt.Errorf("start SSH: %w", err)
 	}
 
-	item, id, err := createRemote(ctx, master, root, options, remote.Options{InitialConnection: master.ID})
-	if options.NoTmux || item.Path == "" {
+	item, err := createRemoteWorktree(ctx, master, root, options)
+	if err != nil || options.NoTmux {
 		master.Stop(ctx)
+		return item, "", err
 	}
 
-	return item, id, err
+	target, _, err := remote.OpenWithMaster(ctx, master, item.Path, options.remoteSession())
+
+	return sessionResult(item, target, err)
 }
 
-// CreateRemote checks out a branch on the source host, then opens its own
-// workspace on the workstation. The checkout survives a failed session launch.
+// CreateRemote borrows the source workspace's master only for the checkout.
+// The new workspace opens its own connection.
 func CreateRemote(ctx context.Context, master sshmux.Master, options CreateOptions) (Info, string, error) {
-	return createRemote(ctx, master, "", options, remote.Options{})
+	item, err := createRemoteWorktree(ctx, master, "", options)
+	if err != nil || options.NoTmux {
+		return item, "", err
+	}
+
+	target, _, err := remote.Open(ctx, master.Host, item.Path, options.remoteSession())
+
+	return sessionResult(item, target, err)
 }
 
-func createRemote(ctx context.Context, master sshmux.Master, root string, options CreateOptions, workspace remote.Options) (Info, string, error) {
+func (o CreateOptions) remoteSession() remote.Options {
+	return remote.Options{Fork: &remote.ForkOptions{Thread: o.Fork}}
+}
+
+func sessionResult(item Info, target tmux.Session, err error) (Info, string, error) {
+	if err != nil {
+		return item, "", fmt.Errorf("worktree created at %s, but session setup failed: %w", item.Location(), err)
+	}
+
+	return item, target.ID, nil
+}
+
+func createRemoteWorktree(ctx context.Context, master sshmux.Master, root string, options CreateOptions) (Info, error) {
 	branch, err := options.branch()
 	if err != nil {
-		return Info{}, "", err
+		return Info{}, err
 	}
 
 	dir, err := remoteCheckout(ctx, master, options, branch, root)
 	if err != nil {
-		return Info{}, "", fmt.Errorf("create worktree on %s: %w", master.Host, err)
+		return Info{}, fmt.Errorf("create worktree on %s: %w", master.Host, err)
 	}
 
-	item := Info{Host: master.Host, Repo: path.Base(path.Dir(dir)), Name: options.Name, Path: dir, Branch: branch}
-	if options.NoTmux {
-		return item, "", nil
-	}
-
-	workspace.Fork = &remote.ForkOptions{Thread: options.Fork}
-
-	session, _, err := remote.Open(ctx, master.Host, dir, workspace)
-	if err != nil {
-		return item, "", fmt.Errorf("worktree created at %s:%s, but session setup failed: %w", master.Host, dir, err)
-	}
-
-	return item, session.ID, nil
+	return Info{Host: master.Host, Repo: path.Base(path.Dir(dir)), Name: options.Name, Path: dir, Branch: branch}, nil
 }
 
 const remoteSetup = `unset CDPATH

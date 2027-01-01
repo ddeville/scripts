@@ -83,9 +83,6 @@ type Options struct {
 	Bare   bool
 	Fork   *ForkOptions
 	Resume bool
-	// InitialConnection lets a new workspace adopt a private SSH master
-	// already used to prepare its directory.
-	InitialConnection string
 }
 
 // ForkOptions starts the initial Codex window from a thread on the host.
@@ -118,6 +115,25 @@ func (o Options) initialProgram(role, dir string) []string {
 
 // Open finds or creates a workspace and reconciles its remote terminals.
 func Open(ctx context.Context, host, request string, options Options) (tmux.Session, bool, error) {
+	return open(ctx, host, request, options, nil)
+}
+
+// OpenWithMaster takes ownership of a private master used to prepare the
+// workspace. An existing session keeps its own connection.
+func OpenWithMaster(ctx context.Context, master sshmux.Master, request string, options Options) (tmux.Session, bool, error) {
+	return open(ctx, master.Host, request, options, &master)
+}
+
+func open(ctx context.Context, host, request string, options Options, pending *sshmux.Master) (tmux.Session, bool, error) {
+	defer func() {
+		if pending != nil {
+			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+
+			pending.Stop(stop)
+		}
+	}()
+
 	if host == "" || request == "" {
 		return tmux.Session{}, false, fmt.Errorf("%w: expected an SSH host and remote path", os.ErrInvalid)
 	}
@@ -151,15 +167,25 @@ func Open(ctx context.Context, host, request string, options Options) (tmux.Sess
 	}
 
 	known, candidate := matchingSessions(sessions, host, request, options.Name)
+
 	for range 2 {
-		id := cmp.Or(candidate.Connection, options.InitialConnection)
-		if id == "" {
-			id = rand.Text()
+		var master sshmux.Master
+
+		switch {
+		case candidate.Connection != "":
+			master, err = sshmux.ForSession(host, candidate.Connection)
+		case pending != nil:
+			master = *pending
+		default:
+			master, err = sshmux.ForSession(host, rand.Text())
 		}
 
-		master, err := sshmux.ForSession(host, id)
 		if err != nil {
 			return tmux.Session{}, false, fmt.Errorf("find session connection: %w", err)
+		}
+
+		if candidate.Connection == "" {
+			pending = &master
 		}
 
 		m, err := acquire(ctx, master)
@@ -171,14 +197,16 @@ func Open(ctx context.Context, host, request string, options Options) (tmux.Sess
 
 		owner := known[m.dir]
 		if err == nil && owner.target.ID == candidate.target.ID {
-			return owner.open(ctx, m, request, options, helper)
+			target, created, openErr := owner.open(ctx, m, request, options, helper)
+			// A later window can fail after tmux has already started a pane.
+			if candidate.Connection == "" && owner.target.ID != "" {
+				pending = nil
+			}
+
+			return target, created, openErr
 		}
 
 		m.close()
-
-		if candidate.Connection == "" {
-			master.Stop(ctx)
-		}
 
 		if err != nil {
 			return tmux.Session{}, false, fmt.Errorf("inspect workspace: %w", err)
@@ -190,7 +218,7 @@ func Open(ctx context.Context, host, request string, options Options) (tmux.Sess
 	return tmux.Session{}, false, fmt.Errorf("%w: remote workspace changed while opening %s", os.ErrInvalid, request)
 }
 
-func (s remoteSession) open(ctx context.Context, m *management, request string, options Options, helper string) (tmux.Session, bool, error) {
+func (s *remoteSession) open(ctx context.Context, m *management, request string, options Options, helper string) (tmux.Session, bool, error) {
 	defer m.close()
 
 	if !path.IsAbs(m.dir) || !utf8.ValidString(m.dir) {
@@ -302,7 +330,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request string, 
 	return s.target, created, nil
 }
 
-func (s remoteSession) resumeMoved(ctx context.Context, connection string, windows []window, helper string) error {
+func (s *remoteSession) resumeMoved(ctx context.Context, connection string, windows []window, helper string) error {
 	master, err := sshmux.ForSession(s.Host, connection)
 	if err != nil {
 		return fmt.Errorf("find original connection: %w", err)
