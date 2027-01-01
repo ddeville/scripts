@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// InDirectory selects conversations in a checkout or one of its subdirectories.
+// InDirectory selects conversations in a local checkout or one of its subdirectories.
 func InDirectory(items []Agent, directory string) []Agent {
 	if directory == "" {
 		return nil
@@ -16,7 +16,7 @@ func InDirectory(items []Agent, directory string) []Agent {
 	var matches []Agent
 
 	for _, item := range items {
-		if item.Cwd == "" {
+		if item.Host != "" || item.Cwd == "" {
 			continue
 		}
 

@@ -22,7 +22,8 @@ type createForm struct {
 	inputs                         []textinput.Model
 	focus                          int
 	noTmux, picking, originPending bool
-	forkID, forkTitle, message     string
+	host, message                  string
+	fork                           agents.Agent
 	choices                        tui.List
 }
 type removeForm struct {
@@ -63,21 +64,26 @@ func (m *Model) BeginCreate(source, id string, pending bool) tea.Cmd {
 		form.inputs[i].CharLimit = 4096
 	}
 
-	for _, a := range m.data.Agents {
-		if a.ID == id && a.Cwd != "" {
-			source, form.forkID, form.forkTitle = a.Cwd, a.ID, a.Title
-			break
-		}
-	}
-
 	form.originPending = pending
 	form.inputs[1].SetValue(source)
 	form.inputs[2].SetValue("HEAD")
 	form.setWidth(m.width + 2)
 	m.create, m.notice = form, ""
+	m.selectThread(id)
 	m.updateThreadChoices()
 
 	return form.inputs[0].Focus()
+}
+
+func (m *Model) selectThread(id string) {
+	for _, a := range m.data.Agents {
+		if a.ID == id {
+			m.create.host, m.create.fork = a.Host, a
+			m.create.inputs[1].SetValue(a.Cwd)
+
+			return
+		}
+	}
 }
 
 func (f *createForm) setWidth(width int) {
@@ -110,14 +116,7 @@ func (m *Model) updateThreadChoices() {
 	}
 
 	if form.originPending && !m.data.At.IsZero() && !m.data.Pending {
-		for _, a := range m.data.Agents {
-			if a.ID == m.originThread && a.Cwd != "" {
-				form.forkID, form.forkTitle = a.ID, a.Title
-				form.inputs[1].SetValue(a.Cwd)
-
-				break
-			}
-		}
+		m.selectThread(m.originThread)
 
 		form.originPending = false
 	}
@@ -127,7 +126,7 @@ func (m *Model) updateThreadChoices() {
 	items := make([]tui.ListItem, 0, len(m.data.Agents)+1)
 
 	for _, a := range m.data.Agents {
-		if a.Cwd != "" && a.Type == agents.Codex {
+		if a.Host == form.host && a.Cwd != "" && a.Type == agents.Codex {
 			items = append(items, agentui.Row(a))
 		}
 	}
@@ -152,7 +151,7 @@ func (m *Model) chooseThread() tea.Cmd {
 	form.focus = len(form.inputs)
 
 	m.updateThreadChoices()
-	form.choices.SelectID(cmp.Or(form.forkID, "codex-picker"))
+	form.choices.SelectID(cmp.Or(form.fork.ID, "codex-picker"))
 
 	return nil
 }
@@ -166,16 +165,9 @@ func (m *Model) threadKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		id := form.choices.SelectedID()
 		if id == "codex-picker" {
-			form.forkID, form.forkTitle = "", ""
+			form.fork = agents.Agent{}
 		} else {
-			for _, a := range m.data.Agents {
-				if a.ID == id {
-					form.forkID, form.forkTitle = a.ID, a.Title
-					form.inputs[1].SetValue(a.Cwd)
-
-					break
-				}
-			}
+			m.selectThread(id)
 		}
 
 		form.picking = false
@@ -244,9 +236,29 @@ func (m *Model) submitCreate(ctx context.Context) tea.Cmd {
 		return nil
 	}
 
-	if form.originPending && !options.NoTmux {
+	if form.originPending {
 		form.message = "Checking the current conversation…"
 		return nil
+	}
+
+	if !options.NoTmux {
+		options.Fork = form.fork.ThreadID()
+	}
+
+	ctx = m.beginOperation(ctx)
+	form.message = "Creating worktree…"
+
+	if host := form.host; host != "" {
+		return m.tasks.Track(func() tea.Msg {
+			master, err := agents.RemoteMaster(ctx, host)
+			if err != nil {
+				return createdMsg{err: err}
+			}
+
+			item, id, err := worktree.CreateRemote(ctx, master, options)
+
+			return createdMsg{item: item, id: id, err: err}
+		})
 	}
 
 	if home, err := os.UserHomeDir(); err == nil {
@@ -261,13 +273,6 @@ func (m *Model) submitCreate(ctx context.Context) tea.Cmd {
 		options.Directory = filepath.Join(m.source, options.Directory)
 	}
 
-	if !options.NoTmux {
-		options.Fork = form.forkID
-	}
-
-	ctx = m.beginOperation(ctx)
-	form.message = "Creating worktree…"
-
 	return m.tasks.Track(func() tea.Msg {
 		item, id, err := worktree.Create(ctx, m.root, options)
 		return createdMsg{item: item, id: id, err: err}
@@ -280,13 +285,22 @@ func (m *Model) created(msg createdMsg) tea.Cmd {
 		return nil
 	}
 
+	host := m.create.host
 	m.create = nil
 
-	m.notice = "Created " + msg.item.Name
-	if msg.err != nil {
+	switch {
+	case msg.err != nil:
 		m.notice = msg.err.Error()
-	} else if msg.id != "" {
+	case msg.id != "":
 		return func() tea.Msg { return OpenSessionMsg{ID: msg.id} }
+	case host != "":
+		m.notice = "Created " + host + ":" + msg.item.Path
+	default:
+		m.notice = "Created " + msg.item.Name
+	}
+
+	if host != "" {
+		return nil
 	}
 
 	return m.Reload(msg.item.Path)
