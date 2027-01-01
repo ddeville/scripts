@@ -76,7 +76,10 @@ EOF
 cat >"$root/bin/zmx" <<EOF
 #!/bin/sh
 if [ "\$1" = attach ] && [ -f "$root/fail" ]; then exit 1; fi
-if [ "\$1" = kill ] && [ -f "$root/ignore-kill" ]; then exit 0; fi
+if [ "\$1" = kill ] && [ -f "$root/ignore-kill" ]; then
+  echo "\$2" >>"$root/ignored"
+  exit 0
+fi
 exec "$zmx" "\$@"
 EOF
 printf '#!/bin/sh\nexec sleep 120\n' >"$root/bin/editor"
@@ -90,7 +93,7 @@ EOF
 chmod +x "$root/bin/"*
 
 panes() {
-  tmux list-panes -a -F '#{pane_id} #{@tm_terminal} #{?pane_dead,#{?@tm_sign_in,sign-in,#{remain-on-exit-format}},#{?@tm_reconnecting,waiting,live}}' | sort
+  tmux list-panes -a -F '#{pane_id} #{@tm_terminal} #{?pane_dead,#{remain-on-exit-format},#{?@tm_sign_in,sign-in,#{?@tm_reconnecting,waiting,live}}}' | sort
 }
 
 wait_for() {
@@ -123,6 +126,12 @@ same_panes() { [[ $(panes) == "$original" ]]; }
 signed_out() { grep -q "^$repo .* sign-in$" <<<"$(panes)"; }
 ended() { [[ $(panes | grep -c 'Remote terminal ended$') == 3 ]]; }
 disconnect() { ssh -S "$socket" -O exit fixture; }
+request_close() {
+  local pid
+  pid=$(tmux display-message -p -t "$1" '#{pane_pid}')
+  [[ $(tmux display-message -p -t "$1" '#{pane_dead}/#{@tm_wrapper}') == "0/$pid" ]]
+  kill -USR1 "$pid"
+}
 
 thread=12345678-1234-1234-1234-123456789012
 "$root/fork" fixture project "$thread"
@@ -187,22 +196,24 @@ wait_for picker_started
 expected=$(printf '%s\n' "$expected" "$root/server/project" fork --approve-for-me --all --cd "$root/server/project")
 [[ $(cat "$root/server/forks") == "$expected" ]]
 
-# Put two remote panes in a mixed window. One command must stop and verify
-# both terminals before removing the local pane.
+# Two wrappers in a mixed window verify their own closes. A successful
+# exit status from zmx kill is insufficient while the terminal still exists.
 repo=$(panes | awk '/\.repo-/ {print $1}')
 editor=$(panes | awk '/\.editor-/ {print $1}')
 codex=$(panes | awk '/\.codex-/ {print $1}')
 tmux join-pane -d -s "$codex" -t "$editor"
-tmux split-window -d -t "$editor" sleep 100
-window=$(tmux display-message -p -t "$editor" '#{window_id}')
+local_pane=$(tmux split-window -dP -F '#{pane_id}' -t "$editor" sleep 100)
 touch "$root/ignore-kill"
 before=$(panes)
-expect_failure 'still running' tmux-remote-pane close "$window"
+request_close "$editor"
+wait_for test -s "$root/ignored"
 [[ $(panes) == "$before" ]]
 mv "$root/ignore-kill" "$root/allow-kill"
-: >"$root/calls"
-tmux-remote-pane close "$window"
-[[ $(wc -l <"$root/calls") == 1 ]]
+request_close "$editor"
+request_close "$codex"
+closed() { [[ $(panes | wc -l) == 2 && $(ZMX_DIR="$root/empty" "$zmx" list --short | wc -l) == 1 ]]; }
+wait_for closed
+tmux kill-pane -t "$local_pane"
 only_repo() { [[ $(panes | wc -l) == 1 && $(panes) == "$repo "* ]]; }
 wait_for only_repo
 
@@ -223,18 +234,20 @@ touch "$root/fail"
 expect_failure 'zmx did not attach' open other
 mv "$root/fail" "$root/disabled"
 
-# An idle master may expire while only failed panes remain. Both close and
-# split must restore it. A dead pane in the split's window is already gone.
+# An idle master may expire while only failed panes remain. A split must
+# restore it. Dead panes no longer have a wrapper and can be dismissed.
 socket=$(tail -1 "$root/calls")
 failed_pane() { tmux list-panes -s -t r/other -F '#{pane_id}' | head -1; }
 disconnect
-tmux-remote-pane close "$(failed_pane)"
-disconnect
+tmux kill-pane -t "$(failed_pane)"
 dead=$(failed_pane)
-tmux split-window -d -t "$dead"
+split=$(tmux split-window -dP -F '#{pane_id}' -t "$dead")
 split_ready() { [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=1') == 3 ]]; }
 wait_for split_ready
-tmux-remote-pane close "$(tmux display-message -p -t "$dead" '#{window_id}')"
+request_close "$split"
+split_closed() { [[ $(ZMX_DIR="$root/empty" "$zmx" list --short | wc -l) == 2 ]]; }
+wait_for split_closed
+tmux kill-pane -t "$dead"
 
 open other
 [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=1') == 5 ]]
@@ -247,6 +260,15 @@ detached() { [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=0') == 3 
 wait_for detached
 open other
 [[ $(terminals) == "$before" ]]
+
+# Ctrl-C should stop the foreground program (cat in this fixture). If it
+# only interrupted local SSH, the remote terminal would still be listed.
+codex=$(panes | awk '/\.codex-/ {print $1}')
+tmux send-keys -t "$codex" C-c
+program_exited() {
+  [[ $(terminals | wc -l) == 2 && $(ZMX_DIR="$root/empty" "$zmx" list --short | grep -c '\.codex-') == 0 ]]
+}
+wait_for program_exited
 
 # A local workspace with the same display name stays local on reopen.
 local_open() { EDITOR=editor "$cli" --no-switch --name r/other "$HOME"; }

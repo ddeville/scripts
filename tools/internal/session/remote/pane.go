@@ -28,6 +28,12 @@ func AttachPane(ctx context.Context, requested, reply string, program ...string)
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
 	defer cancel()
 
+	// Register before publishing the wrapper PID to the close bindings.
+	closeRequests := make(chan os.Signal, 1)
+
+	signal.Notify(closeRequests, syscall.SIGUSR1)
+	defer signal.Stop(closeRequests)
+
 	// A raw respawn may replay a command whose caller has already left.
 	var conn net.Conn
 	if reply != "" {
@@ -35,26 +41,63 @@ func AttachPane(ctx context.Context, requested, reply string, program ...string)
 	}
 
 	p, err := currentPane(ctx, requested)
-	if err == nil {
-		var ready func()
+	if err != nil {
 		if conn != nil {
-			ready = func() {
-				_, _ = io.WriteString(conn, "+"+p.target.Terminal)
-				_ = conn.Close()
-				conn = nil
-			}
+			_, _ = io.WriteString(conn, err.Error())
+			_ = conn.Close()
 		}
 
-		err = p.start(ctx, program, ready)
+		return err
 	}
 
+	// SSH may exit while the close request is still being verified.
+	// Wait for both before reporting a successful close to tmux.
+	var runErr error
+
+	done := make(chan struct{})
+
+	go func() {
+		runErr = p.run(ctx, program, conn)
+
+		close(done)
+	}()
+
+	for {
+		select {
+		case <-done:
+			return runErr
+		case <-closeRequests:
+			if err := p.closeTerminal(ctx); err != nil {
+				_ = tmux.Notify(ctx, "tm: "+tui.CleanLine(err.Error()))
+				continue
+			}
+
+			cancel()
+			<-done
+
+			return nil
+		}
+	}
+}
+
+func (p pane) run(ctx context.Context, program []string, conn net.Conn) error {
+	var ready func()
+	if conn != nil {
+		ready = func() {
+			_, _ = io.WriteString(conn, "+"+p.target.Terminal)
+			_ = conn.Close()
+			conn = nil
+		}
+	}
+
+	err := p.start(ctx, program, ready)
 	if conn != nil {
 		if err != nil {
 			_, _ = io.WriteString(conn, err.Error())
 		}
 
 		_ = conn.Close()
-	} else if reply == "" && err != nil && !errors.Is(err, errDisconnected) {
+	} else if ready == nil && err != nil && !errors.Is(err, errDisconnected) {
 		_ = tmux.Notify(ctx, "tm: "+tui.CleanLine(err.Error()))
 	}
 

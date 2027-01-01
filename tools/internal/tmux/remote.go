@@ -34,14 +34,14 @@ func NewRemoteSession(ctx context.Context, s Session, window, defaultCommand str
 type Attachment struct {
 	ID, WindowID, SessionID           string
 	Host, Connection, Terminal, Agent string
-	Dead, Reconnecting                bool
+	Dead, NeedsSignIn                 bool
 	server                            string
 }
 
 // Attachments returns each pane once, even if its window is linked to multiple
 // sessions. A pane or window ID limits the lookup to that window.
 func Attachments(ctx context.Context, target string) (map[string]Attachment, error) {
-	const format = "#{pane_id}\t#{window_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{pid}\t#{session_id}\t#{@tm_agent}\t#{@tm_reconnecting}"
+	const format = "#{pane_id}\t#{window_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{pid}\t#{session_id}\t#{@tm_agent}\t#{@tm_sign_in}"
 
 	args := []string{"-u", "list-panes", "-F", format}
 	if target == "" {
@@ -70,7 +70,7 @@ func Attachments(ctx context.Context, target string) (map[string]Attachment, err
 		p := Attachment{
 			ID: fields[0], WindowID: fields[1], Dead: fields[2] == "1", Host: fields[3],
 			Connection: fields[4], Terminal: fields[5], server: fields[6],
-			SessionID: fields[7], Reconnecting: fields[9] == "1",
+			SessionID: fields[7], NeedsSignIn: fields[9] == "1",
 		}
 		p.Agent, _ = strconv.Unquote(fields[8])
 		panes[p.ID] = p
@@ -92,6 +92,7 @@ func Notify(ctx context.Context, message string) error {
 // Record pins a terminal to this pane, even across moves and respawns.
 func (p Attachment) Record(ctx context.Context, project string) error {
 	args := []string{
+		"set-option", "-p", "-t", p.ID, "@tm_wrapper", strconv.Itoa(os.Getpid()), ";",
 		"set-option", "-pu", "-t", p.ID, "@tm_reconnecting", ";",
 		"set-option", "-pu", "-t", p.ID, "@tm_sign_in", ";",
 		"set-option", "-p", "-t", p.ID, "remain-on-exit", "failed", ";",
@@ -111,11 +112,18 @@ func (p Attachment) Record(ctx context.Context, project string) error {
 	return err
 }
 
-// BeginReconnect marks the pane unavailable and picks up any agent change
-// made by an explicit workspace open since the last attachment.
+// BeginReconnect marks the pane unavailable and reads the current agent.
 func (p Attachment) BeginReconnect(ctx context.Context) (string, error) {
-	out, err := run(ctx, "set-option", "-p", "-t", p.ID, "@tm_reconnecting", "1", ";",
-		"display-message", "-p", "-t", p.ID, "#{@tm_agent}")
+	return p.readAgent(ctx, "set-option", "-p", "-t", p.ID, "@tm_reconnecting", "1", ";")
+}
+
+// CurrentAgent picks up changes made by an explicit open since startup.
+func (p Attachment) CurrentAgent(ctx context.Context) (string, error) {
+	return p.readAgent(ctx)
+}
+
+func (p Attachment) readAgent(ctx context.Context, args ...string) (string, error) {
+	out, err := run(ctx, append(args, "display-message", "-p", "-t", p.ID, "#{@tm_agent}")...)
 	if err != nil {
 		return "", err
 	}
@@ -161,8 +169,7 @@ func (p Attachment) MarkEnded(ctx context.Context) error {
 
 // RequireSignIn leaves a notice in the status line until the next attachment.
 func (p Attachment) RequireSignIn(ctx context.Context) error {
-	_, err := run(ctx, "set-option", "-pu", "-t", p.ID, "@tm_reconnecting", ";",
-		"set-option", "-p", "-t", p.ID, "@tm_sign_in", "1")
+	_, err := run(ctx, "set-option", "-p", "-t", p.ID, "@tm_sign_in", "1")
 
 	return err
 }
@@ -172,9 +179,14 @@ func (p Attachment) CloseOnExit(ctx context.Context) error {
 	return p.change(ctx, "set-option -p -t "+p.ID+" remain-on-exit off")
 }
 
-// Resume replaces a dead client and its input queue. A live pane is left alone.
+// Resume replaces a dead client or a wrapper parked after a failed login.
 func (p Attachment) Resume(ctx context.Context, command ...string) error {
-	return p.change(ctx, "respawn-pane -t "+p.ID+" "+commandLine(command...))
+	flags := "-t"
+	if p.NeedsSignIn {
+		flags = "-k -t"
+	}
+
+	return p.change(ctx, "respawn-pane "+flags+" "+p.ID+" "+commandLine(command...))
 }
 
 // KillPane removes this pane from its local window.
@@ -182,11 +194,14 @@ func (p Attachment) KillPane(ctx context.Context) error {
 	return p.change(ctx, "kill-pane -t "+p.ID)
 }
 
-// A window can change or the server can restart while a close is in flight.
+// An explicit open may replace a failed wrapper only while it is still
+// waiting for login. A moved or newly started pane must be left alone.
 func (p Attachment) change(ctx context.Context, command string) error {
 	same := "#{==:#{pid}/#{window_id}/#{@tm_terminal}," + p.server + "/" + p.WindowID + "/" + p.Terminal + "}"
 	if p.Dead {
 		same = "#{&&:#{pane_dead}," + same + "}"
+	} else if p.NeedsSignIn {
+		same = "#{&&:#{&&:#{@tm_sign_in},#{==:#{pane_pid},#{@tm_wrapper}}}," + same + "}"
 	}
 
 	out, err := run(ctx, "if-shell", "-F", "-t", p.ID, same, command, "display-message -p changed")

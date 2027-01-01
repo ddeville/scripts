@@ -110,19 +110,11 @@ done`
 	return command(script, request)
 }
 
-// Stop returns a full listing after the kills. A missing live terminal may
-// still be starting. Dead panes can already be gone, even in a mixed window.
-func Stop(live, dead []string) string {
-	var script string
-	if len(live) > 0 {
-		script = "zmx kill " + shell.Join(live...) + " >/dev/null\n"
-	}
-
-	if len(dead) > 0 {
-		script += "zmx kill " + shell.Join(dead...) + " >/dev/null || :\n"
-	}
-
-	return command(script + "zmx list\nprintf '\\000'")
+// Stop returns the inventory even if the terminal ended during a disconnect.
+func Stop(id string) string {
+	return command(`zmx kill "$1" >/dev/null || :
+zmx list
+printf '\000'`, id)
 }
 
 // Attach starts a program or shell in dir. An empty dir only reattaches.

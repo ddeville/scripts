@@ -72,7 +72,7 @@ func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply 
 
 	defer func() { _ = listener.Close() }()
 
-	command := []string{helper, "attach", cmp.Or(w.terminal, w.role), "--reply", reply}
+	command := []string{helper, cmp.Or(w.terminal, w.role), "--reply", reply}
 	if len(w.program) > 0 {
 		command = append(command, "--")
 		command = append(command, w.program...)
@@ -134,7 +134,7 @@ func createRemote(ctx context.Context, target *tmux.Session, role string, comman
 
 	target.Name = tmux.AvailableName(sessions, target.Name)
 
-	defaultCommand := "exec " + shell.Join(command[0], "attach", "shell")
+	defaultCommand := "exec " + shell.Join(command[0], "shell")
 
 	target.ID, err = tmux.NewRemoteSession(ctx, *target, role, defaultCommand, command...)
 	if err != nil {
