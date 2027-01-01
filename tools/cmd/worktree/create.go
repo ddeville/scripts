@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,8 +20,8 @@ var (
 
 func createCommand(options *settings) *cobra.Command {
 	var (
-		host, base, fork string
-		noTmux, noSwitch bool
+		host, base, fork         string
+		noTmux, noSwitch, asJSON bool
 	)
 
 	cmd := &cobra.Command{
@@ -67,6 +68,15 @@ func createCommand(options *settings) *cobra.Command {
 				return fmt.Errorf("create workspace: %w", err)
 			}
 
+			if asJSON {
+				item.Session.ID = id
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(item); err != nil {
+					return fmt.Errorf("write worktree: %w", err)
+				}
+
+				return nil
+			}
+
 			cmd.Printf("Created worktree: %s\nBranch: %s\n", display(item.Location()), display(item.Branch))
 
 			if noTmux || noSwitch {
@@ -77,12 +87,13 @@ func createCommand(options *settings) *cobra.Command {
 		},
 	}
 	flags := cmd.Flags()
-	flags.StringVar(&host, "host", "", "SSH destination (relative -C and --root paths start in the remote home directory)")
+	flags.StringVar(&host, "host", "", "SSH destination with worktree installed (relative -C and --root paths start in the remote home directory)")
 	flags.StringVarP(&options.directory, "directory", "C", options.directory, "source repository or current worktree")
 	flags.StringVar(&base, "base", "", "base ref. If omitted, use HEAD and require a clean source checkout")
 	flags.StringVar(&fork, "fork", "", "Codex thread on the target host (current reads CODEX_THREAD_ID). Omit to open the picker")
 	flags.BoolVar(&noTmux, "no-tmux", false, "create only the Git worktree and branch")
 	flags.BoolVar(&noSwitch, "no-switch", false, "prepare the tmux session without switching or attaching")
+	flags.BoolVar(&asJSON, "json", false, "output structured worktree data without switching sessions")
 
 	return cmd
 }

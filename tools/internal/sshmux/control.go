@@ -32,6 +32,21 @@ func (d Master) HasSpareSession(ctx context.Context) bool {
 	return d.managementCommand(ctx, "true").Run() == nil
 }
 
+// Output runs a short management command on the existing master.
+func (d Master) Output(ctx context.Context, command string) ([]byte, error) {
+	var stderr diagnostic
+
+	cmd := d.managementCommand(ctx, command)
+	cmd.Stderr = &stderr
+
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, commandError(err, stderr.String())
+	}
+
+	return out, nil
+}
+
 // Run executes a non-interactive command on the master. When socket is non-nil,
 // SSH uses it directly for stdin and stdout without copying data through Go.
 func (d Master) Run(ctx context.Context, command string, socket *os.File) error {

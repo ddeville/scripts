@@ -3,7 +3,6 @@ package worktrees
 import (
 	"cmp"
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -270,14 +269,7 @@ func (m *Model) submitCreate(ctx context.Context) tea.Cmd {
 		})
 	}
 
-	if home, err := os.UserHomeDir(); err == nil {
-		if options.Directory == "~" {
-			options.Directory = home
-		} else if relative, ok := strings.CutPrefix(options.Directory, "~/"); ok {
-			options.Directory = filepath.Join(home, relative)
-		}
-	}
-
+	options.Directory = worktree.ExpandHome(options.Directory)
 	if !filepath.IsAbs(options.Directory) {
 		options.Directory = filepath.Join(m.source, options.Directory)
 	}

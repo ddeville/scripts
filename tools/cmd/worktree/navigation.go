@@ -14,7 +14,7 @@ import (
 )
 
 func listCommand(options *settings) *cobra.Command {
-	var asJSON bool
+	var asJSON, noTmux bool
 
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -25,6 +25,17 @@ func listCommand(options *settings) *cobra.Command {
 			items, err := worktree.List(cmd.Context(), options.root)
 			if err != nil {
 				return fmt.Errorf("list worktrees: %w", err)
+			}
+
+			if !noTmux {
+				sessions, err := tmux.ListSessions(cmd.Context())
+				if err != nil {
+					return fmt.Errorf("list sessions: %w", err)
+				}
+
+				for i := range items {
+					items[i].Session = worktree.MatchSession(items[i], sessions)
+				}
 			}
 
 			if asJSON {
@@ -55,6 +66,7 @@ func listCommand(options *settings) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output structured worktree data")
+	cmd.Flags().BoolVar(&noTmux, "no-tmux", false, "skip tmux session discovery")
 
 	return cmd
 }

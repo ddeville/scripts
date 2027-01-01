@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/ddeville/scripts/tools/internal/git"
@@ -21,19 +22,30 @@ type Info struct {
 	Path        string       `json:"path"`
 	Branch      string       `json:"branch"`
 	Note        string       `json:"note,omitempty"`
-	Status      string       `json:"status"`
+	Status      string       `json:"status,omitempty"`
 	StatusError string       `json:"status_error,omitempty"`
-	Changes     string       `json:"-"`
+	Changes     string       `json:"changes,omitempty"`
 	Session     tmux.Session `json:"session"`
 }
 
 // Location distinguishes identical absolute checkout paths on different hosts.
-func (i Info) Location() string {
+func (i *Info) Location() string {
 	if i.Host != "" {
 		return i.Host + ":" + i.Path
 	}
 
 	return i.Path
+}
+
+// ExpandHome resolves literal ~ paths on the machine running Git.
+func ExpandHome(path string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[1:])
+		}
+	}
+
+	return path
 }
 
 // DefaultRoot honors GIT_SRC_WORKTREE_DIR or uses ~/src/worktrees.
@@ -108,16 +120,21 @@ func readCheckout(path string) (Info, error) {
 	return item, nil
 }
 
-// List includes Git status and matching tmux sessions for all managed worktrees.
+// SetStatus records the result of Git's short status for a checkout.
+func (i *Info) SetStatus(changes string, err error) {
+	i.Status, i.Changes, i.StatusError = "clean", changes, ""
+	if err != nil {
+		i.Status, i.StatusError = "unknown", err.Error()
+	} else if changes != "" {
+		i.Status = "dirty"
+	}
+}
+
+// List includes Git status for all managed worktrees.
 func List(ctx context.Context, root string) ([]Info, error) {
 	items, err := Discover(root)
 	if err != nil {
 		return nil, err
-	}
-
-	sessions, err := tmux.ListSessions(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list sessions: %w", err)
 	}
 
 	var workers sync.WaitGroup
@@ -125,18 +142,11 @@ func List(ctx context.Context, root string) ([]Info, error) {
 	limit := make(chan struct{}, 4)
 
 	for i := range items {
-		items[i].Session = MatchSession(items[i], sessions)
-
 		workers.Go(func() {
 			limit <- struct{}{}
 			defer func() { <-limit }()
 
-			state, statusErr := git.Status(ctx, items[i].Path)
-
-			items[i].Status = state
-			if statusErr != nil {
-				items[i].StatusError = statusErr.Error()
-			}
+			items[i].SetStatus(git.StatusShort(ctx, items[i].Path))
 		})
 	}
 
