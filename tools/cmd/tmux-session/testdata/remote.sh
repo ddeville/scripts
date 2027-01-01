@@ -15,6 +15,7 @@ ssh=$(command -v ssh)
 sshd=$(command -v sshd)
 zmx=$(command -v zmx)
 root=$(mktemp -d /tmp/tm-test.XXXXXXXX)
+go build -o "$root/fork" ./cmd/tmux-session/testdata/fork.go
 unset TMUX TMUX_PANE TMUX_SSH_AUTH_SOCK SSH_AUTH_SOCK SSH_CONNECTION TM_REMOTE_WORKSPACE ZMX_SESSION ZMX_SESSION_PREFIX
 export HOME="$root/client" TMUX_TMPDIR="$root/client" SHELL=/bin/sh TERM=xterm-256color
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" ZMX_DIR="$root/zmx"
@@ -78,7 +79,13 @@ if [ "\$1" = kill ] && [ -f "$root/ignore-kill" ]; then exit 0; fi
 exec "$zmx" "\$@"
 EOF
 printf '#!/bin/sh\nexec sleep 120\n' >"$root/bin/editor"
-cp "$root/bin/editor" "$root/bin/codex"
+cat >"$root/bin/codex" <<'EOF'
+#!/bin/sh
+if [ "$1" = fork ]; then
+  printf '%s\n' "$PWD" "$@" >>"$HOME/forks"
+fi
+exec sleep 120
+EOF
 chmod +x "$root/bin/"*
 
 panes() {
@@ -116,7 +123,9 @@ signed_out() { grep -q "^$repo .* 1 1 " <<<"$(panes)"; }
 ended() { [[ $(panes | grep -c ' 1  1$') == 3 ]]; }
 disconnect() { ssh -S "$socket" -O exit fixture; }
 
-open project
+thread=12345678-1234-1234-1234-123456789012
+"$root/fork" fixture project "$thread"
+[[ $(tmux display-message -p -t r/project '#{window_name}') == codex ]]
 [[ $(tmux display-message -p -t %0 '#{session_name} #{@tm_host}') == 'r/project fixture' ]]
 original=$(panes)
 pid=$(tmux display-message -p -t %0 '#{pane_pid}')
@@ -138,6 +147,10 @@ disconnect
 wait_for new_process
 wait_for same_panes
 
+# Reopening and reconnecting must preserve the original fork and its launch policy.
+expected=$(printf '%s\n' "$root/server/project" fork --approve-for-me --cd "$root/server/project" -- "$thread")
+[[ $(cat "$root/server/forks") == "$expected" ]]
+
 # Fewer slots after reconnect must leave remaining panes waiting. If one
 # disappears during the outage it must not block recovery of the survivor.
 configure host 2
@@ -155,8 +168,13 @@ wait_for partial
 configure host 4 empty
 disconnect
 wait_for ended
-open project
+"$root/fork" fixture project ""
 [[ $(panes | grep -c ' 0  $') == 3 ]]
+[[ $(tmux display-message -p -t r/project '#{window_name}') == codex ]]
+picker_started() { grep -q '^--all$' "$root/server/forks"; }
+wait_for picker_started
+expected=$(printf '%s\n' "$expected" "$root/server/project" fork --approve-for-me --all --cd "$root/server/project")
+[[ $(cat "$root/server/forks") == "$expected" ]]
 
 # Put two remote panes in a mixed window. One command must stop and verify
 # both terminals before removing the local pane.

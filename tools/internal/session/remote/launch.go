@@ -73,6 +73,11 @@ func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply 
 	defer func() { _ = listener.Close() }()
 
 	command := []string{helper, "attach", cmp.Or(w.terminal, w.role), "--reply", reply}
+	if len(w.program) > 0 {
+		command = append(command, "--")
+		command = append(command, w.program...)
+	}
+
 	switch {
 	case w.pane.ID != "":
 		err = w.pane.Resume(ctx, command...)

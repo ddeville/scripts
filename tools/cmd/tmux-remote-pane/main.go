@@ -26,11 +26,11 @@ func command() *cobra.Command {
 	var reply string
 
 	attach := &cobra.Command{
-		Use:   "attach ROLE_OR_TERMINAL",
+		Use:   "attach ROLE_OR_TERMINAL [-- PROGRAM [ARG...]]",
 		Short: "Start a remote terminal or reattach to an existing one",
-		Args:  cli.ExactArgs("role or terminal ID"),
+		Args:  cobra.MinimumNArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
-			code, err := remote.AttachPane(cmd.Context(), args[0], reply)
+			code, err := remote.AttachPane(cmd.Context(), args[0], reply, args[1:]...)
 			if err != nil {
 				cmd.PrintErrln(tui.CleanLine(err.Error()))
 			}

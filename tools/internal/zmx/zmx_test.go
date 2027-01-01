@@ -30,23 +30,14 @@ func TestInventory(t *testing.T) {
 func TestAttachStartsRequestedProgram(t *testing.T) {
 	t.Parallel()
 
-	// Simulate zmx running the requested program, or using SHELL by default.
+	// Record each argument separately to catch shell expansion or word splitting.
 	bin := fakeZmx(t, `
 [ "$1" = attach ] && [ "$2" = "$EXPECTED_ID" ] || exit 2
 [ "$PWD" = "$PROJECT" ] || exit 3
 shift 2
-[ "$#" = 0 ] || exec "$@"
 printf '%s' "$SHELL"
+for arg do printf ' [%s]' "$arg"; done
 `)
-
-	for _, name := range []string{"codex", "editor"} {
-		const script = `#!/bin/sh
-printf '%s' "${0##*/}($*) $SHELL"
-`
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil { // #nosec G306 -- Executable test fixture.
-			t.Fatal(err)
-		}
-	}
 
 	home := filepath.Join(t.TempDir(), "remote home")
 	fish := filepath.Join(home, ".local/bin/fish")
@@ -64,19 +55,21 @@ printf '%s' "${0##*/}($*) $SHELL"
 		t.Fatal(err)
 	}
 
-	for _, tc := range []struct{ role, home, want string }{
-		{"repo", home, fish},
-		{"shell", home, fish},
-		{"shell", t.TempDir(), "/bin/sh"},
-		{"editor", home, "editor(--wait) /bin/sh"},
-		{"codex", home, "codex() /bin/sh"},
+	for _, tc := range []struct {
+		home    string
+		program []string
+		want    string
+	}{
+		{home, nil, fish},
+		{t.TempDir(), nil, "/bin/sh"},
+		{home, []string{"codex", "fork", "--cd", "dev's $project"}, "/bin/sh [codex] [fork] [--cd] [dev's $project]"},
 	} {
-		id := zmx.NewID("tm-1234567890abcdef1234.", tc.role)
-		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", zmx.Attach(id, project)) // #nosec G204 -- Fixed test arguments.
-		cmd.Env = []string{"HOME=" + tc.home, "PATH=" + bin, "SHELL=/bin/sh", "EDITOR=editor --wait", "PROJECT=" + project, "EXPECTED_ID=" + id}
+		id := "tm-1234567890abcdef1234.shell-AAAAAAAAAAAAA"
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", zmx.Attach(id, project, tc.program...)) // #nosec G204 -- Fixed test arguments.
+		cmd.Env = []string{"HOME=" + tc.home, "PATH=" + bin, "SHELL=/bin/sh", "PROJECT=" + project, "EXPECTED_ID=" + id}
 
 		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "\x00"+tc.want {
-			t.Errorf("attach %s with HOME=%q: got %q, %v, want %q", tc.role, tc.home, out, err, tc.want)
+			t.Errorf("attach %q with HOME=%q: got %q, %v, want %q", tc.program, tc.home, out, err, tc.want)
 		}
 	}
 }

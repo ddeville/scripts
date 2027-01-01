@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ddeville/scripts/tools/internal/session"
 	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
@@ -62,8 +63,39 @@ func matchingSessions(sessions []tmux.Session, host, request, name string) (map[
 	return known, candidate
 }
 
+// Options names the workspace and selects how to start its initial windows.
+type Options struct {
+	Name string
+	Bare bool
+	Fork *ForkOptions
+}
+
+// ForkOptions starts the initial Codex window from a thread on the host.
+// An empty Thread opens the conversation picker.
+type ForkOptions struct {
+	Thread string
+	// Codex 0.180 rejects saved permissions across directories. By default
+	// use --approve-for-me, matching the shared workspace-write preset.
+	UseSavedPermissions bool
+}
+
+func (o Options) initialProgram(role, dir string) []string {
+	switch role {
+	case "editor":
+		return []string{"sh", "-c", `exec ${EDITOR:-nvim}`}
+	case "codex":
+		if o.Fork != nil {
+			return session.CodexFork(dir, o.Fork.Thread, !o.Fork.UseSavedPermissions)
+		}
+
+		return []string{"codex"}
+	default:
+		return nil
+	}
+}
+
 // Open finds or creates a workspace and reconciles its remote terminals.
-func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Session, bool, error) {
+func Open(ctx context.Context, host, request string, options Options) (tmux.Session, bool, error) {
 	if host == "" || request == "" {
 		return tmux.Session{}, false, fmt.Errorf("%w: expected an SSH host and remote path", os.ErrInvalid)
 	}
@@ -96,7 +128,7 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 		return tmux.Session{}, false, fmt.Errorf("list sessions: %w", err)
 	}
 
-	known, candidate := matchingSessions(sessions, host, request, name)
+	known, candidate := matchingSessions(sessions, host, request, options.Name)
 	for range 2 {
 		id := candidate.Connection
 		if id == "" {
@@ -117,7 +149,7 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 
 		owner := known[m.dir]
 		if err == nil && owner.target.ID == candidate.target.ID {
-			return owner.open(ctx, m, request, name, bare, helper)
+			return owner.open(ctx, m, request, options, helper)
 		}
 
 		m.close()
@@ -136,7 +168,7 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 	return tmux.Session{}, false, fmt.Errorf("%w: remote workspace changed while opening %s", os.ErrInvalid, request)
 }
 
-func (s remoteSession) open(ctx context.Context, m *management, request, name string, bare bool, helper string) (tmux.Session, bool, error) {
+func (s remoteSession) open(ctx context.Context, m *management, request string, options Options, helper string) (tmux.Session, bool, error) {
 	defer m.close()
 
 	if !path.IsAbs(m.dir) || !utf8.ValidString(m.dir) {
@@ -145,7 +177,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 
 	created := s.target.ID == ""
 	if created {
-		s.workspace = workspace{Host: m.master.Host, Path: m.dir, Name: cmp.Or(name, path.Base(m.dir))}
+		s.workspace = workspace{Host: m.master.Host, Path: m.dir, Name: cmp.Or(options.Name, path.Base(m.dir))}
 		s.Connection = m.master.ID
 		s.target.Name = "r/" + displayName(s.Name)
 	}
@@ -172,7 +204,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 	}
 
 	mode := openProject
-	if bare {
+	if options.Bare {
 		mode = openBare
 	}
 
@@ -196,6 +228,10 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 	moved := make(map[string][]window)
 
 	for _, w := range plan.start {
+		if w.terminal == "" {
+			w.program = options.initialProgram(w.role, s.Path)
+		}
+
 		if id := w.pane.Connection; id != "" && id != s.Connection {
 			moved[id] = append(moved[id], w)
 		} else {
@@ -232,6 +268,12 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 			}
 		} else {
 			_ = p.MarkEnded(ctx)
+		}
+	}
+
+	if plan.rebuild && !options.Bare && options.Fork != nil && startErr == nil {
+		if err := tmux.SelectWindow(ctx, s.target.ID, "codex"); err != nil {
+			return tmux.Session{}, false, fmt.Errorf("select Codex window: %w", err)
 		}
 	}
 
