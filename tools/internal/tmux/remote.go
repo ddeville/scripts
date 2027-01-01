@@ -34,15 +34,14 @@ func NewRemoteSession(ctx context.Context, s Session, window, defaultCommand str
 type Attachment struct {
 	ID, WindowID, SessionID           string
 	Host, Connection, Terminal, Agent string
-	Dead, NeedsSignIn, Ended          bool
-	ExitStatus                        string
+	Dead, Reconnecting                bool
 	server                            string
 }
 
 // Attachments returns each pane once, even if its window is linked to multiple
 // sessions. A pane or window ID limits the lookup to that window.
 func Attachments(ctx context.Context, target string) (map[string]Attachment, error) {
-	const format = "#{pane_id}\t#{window_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{pid}\t#{pane_dead_status}\t#{@tm_sign_in}\t#{session_id}\t#{@tm_agent}\t#{@tm_ended}"
+	const format = "#{pane_id}\t#{window_id}\t#{pane_dead}\t#{@tm_host}\t#{@tm_connection}\t#{@tm_terminal}\t#{pid}\t#{session_id}\t#{@tm_agent}\t#{@tm_reconnecting}"
 
 	args := []string{"-u", "list-panes", "-F", format}
 	if target == "" {
@@ -64,16 +63,16 @@ func Attachments(ctx context.Context, target string) (map[string]Attachment, err
 
 	for line := range strings.Lines(out) {
 		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-		if len(fields) != 12 {
+		if len(fields) != 10 {
 			return nil, fmt.Errorf("%w: invalid pane record", os.ErrInvalid)
 		}
 
 		p := Attachment{
 			ID: fields[0], WindowID: fields[1], Dead: fields[2] == "1", Host: fields[3],
-			Connection: fields[4], Terminal: fields[5], server: fields[6], ExitStatus: fields[7],
-			NeedsSignIn: fields[8] == "1", SessionID: fields[9], Ended: fields[11] == "1",
+			Connection: fields[4], Terminal: fields[5], server: fields[6],
+			SessionID: fields[7], Reconnecting: fields[9] == "1",
 		}
-		p.Agent, _ = strconv.Unquote(fields[10])
+		p.Agent, _ = strconv.Unquote(fields[8])
 		panes[p.ID] = p
 	}
 
@@ -91,30 +90,47 @@ func Notify(ctx context.Context, message string) error {
 }
 
 // Record pins a terminal to this pane, even across moves and respawns.
-func (p Attachment) Record(ctx context.Context, project, reconnect string) error {
-	const message = "#{?#{==:#{pane_dead_status},255},SSH disconnected · rerun tm for #{@tm_host} if recovery stalls,Remote terminal exited or unavailable}"
-
+func (p Attachment) Record(ctx context.Context, project string) error {
 	args := []string{
+		"set-option", "-pu", "-t", p.ID, "@tm_reconnecting", ";",
 		"set-option", "-pu", "-t", p.ID, "@tm_sign_in", ";",
-		"set-option", "-pu", "-t", p.ID, "@tm_ended", ";",
 		"set-option", "-p", "-t", p.ID, "remain-on-exit", "failed", ";",
-		"set-option", "-p", "-t", p.ID, "remain-on-exit-format", message,
+		"set-option", "-p", "-t", p.ID, "remain-on-exit-format", "Remote terminal exited or unavailable",
 	}
 
 	if project != "" {
-		retry := commandLine("run-shell", "-b", literalFormat(reconnect))
-		hook := commandLine("if-shell", "-F", "#{==:#{pane_dead_status},255}", retry)
-
 		args = append(args, ";", "set-option", "-p", "-t", p.ID, "@tm_host", literalArg(p.Host), ";",
 			"set-option", "-p", "-t", p.ID, "@tm_connection", literalArg(p.Connection), ";",
 			"set-option", "-p", "-t", p.ID, "@tm_agent", strconv.Quote(p.Agent), ";",
 			"set-option", "-p", "-t", p.ID, "@tm_project", literalArg(project), ";",
-			"set-option", "-p", "-t", p.ID, "@tm_terminal", literalArg(p.Terminal), ";",
-			"set-hook", "-p", "-t", p.ID, "pane-died", hook)
+			"set-option", "-p", "-t", p.ID, "@tm_terminal", literalArg(p.Terminal))
 	}
 
 	_, err := run(ctx, args...)
 
+	return err
+}
+
+// BeginReconnect marks the pane unavailable and picks up any agent change
+// made by an explicit workspace open since the last attachment.
+func (p Attachment) BeginReconnect(ctx context.Context) (string, error) {
+	out, err := run(ctx, "set-option", "-p", "-t", p.ID, "@tm_reconnecting", "1", ";",
+		"display-message", "-p", "-t", p.ID, "#{@tm_agent}")
+	if err != nil {
+		return "", err
+	}
+
+	agent, err := strconv.Unquote(strings.TrimSpace(out))
+	if err != nil {
+		return "", fmt.Errorf("read pane agent: %w", err)
+	}
+
+	return agent, nil
+}
+
+// EndReconnect makes the pane visible to agent discovery again.
+func (p Attachment) EndReconnect(ctx context.Context) error {
+	_, err := run(ctx, "set-option", "-pu", "-t", p.ID, "@tm_reconnecting")
 	return err
 }
 
@@ -132,12 +148,23 @@ func (p Attachment) SetAgent(ctx context.Context, agent string) error {
 // MarkEnded preserves scrollback and removes the reconnect notice after a
 // complete inventory confirms the program ended while disconnected.
 func (p Attachment) MarkEnded(ctx context.Context) error {
-	return p.change(ctx, "set-option -pu -t "+p.ID+" @tm_sign_in ; set-option -p -t "+p.ID+" @tm_ended 1 ; set-option -p -t "+p.ID+" remain-on-exit-format 'Remote terminal ended'")
+	if p.Dead {
+		return p.change(ctx, "set-option -pu -t "+p.ID+" @tm_sign_in ; set-option -p -t "+p.ID+" remain-on-exit-format 'Remote terminal ended'")
+	}
+
+	// The live wrapper follows its pane across window moves.
+	_, err := run(ctx, "set-option", "-pu", "-t", p.ID, "@tm_reconnecting", ";",
+		"set-option", "-p", "-t", p.ID, "remain-on-exit-format", "Remote terminal ended")
+
+	return err
 }
 
 // RequireSignIn leaves a notice in the status line until the next attachment.
 func (p Attachment) RequireSignIn(ctx context.Context) error {
-	return p.change(ctx, "set-option -p -t "+p.ID+" @tm_sign_in 1")
+	_, err := run(ctx, "set-option", "-pu", "-t", p.ID, "@tm_reconnecting", ";",
+		"set-option", "-p", "-t", p.ID, "@tm_sign_in", "1")
+
+	return err
 }
 
 // CloseOnExit discards a rejected split even if tmux normally retains exits.

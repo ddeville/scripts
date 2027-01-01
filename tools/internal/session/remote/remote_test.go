@@ -19,9 +19,9 @@ func TestPlanRestoresMovedAndUnattachedSurvivors(t *testing.T) {
 	second := s.prefix() + "shell-BBBBBBBBBBBBB"
 	other := workspace{Host: s.Host, Path: s.Path, Name: "other"}.prefix() + "repo-AAAAAAAAAAAAA"
 	inventory := zmx.Inventory{moved: zmx.Detached, first: zmx.Detached, second: zmx.Detached, other: zmx.Attached}
-	p := tmux.Attachment{ID: "%4", SessionID: "$1", Host: s.Host, Connection: "old", Terminal: moved, Dead: true, NeedsSignIn: true}
+	p := tmux.Attachment{ID: "%4", SessionID: "$1", Host: s.Host, Connection: "old", Terminal: moved, Dead: true}
 
-	plan, err := s.plan(map[string]tmux.Attachment{p.ID: p}, inventory, openBare)
+	plan, err := s.plan(map[string]tmux.Attachment{p.ID: p}, inventory, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestMovedPaneDoesNotLeaveTargetUnusable(t *testing.T) {
 		"%2": {ID: "%2", SessionID: "$1", Host: s.Host, Terminal: zmx.NewID(s.prefix(), "codex")},
 	}
 
-	got, err := s.plan(panes, zmx.Inventory{panes["%2"].Terminal: zmx.Attached}, openProject)
+	got, err := s.plan(panes, zmx.Inventory{panes["%2"].Terminal: zmx.Attached}, false)
 	if err != nil || got.live || got.rebuild || !reflect.DeepEqual(got.start, []window{{role: "shell"}}) {
 		t.Fatalf("target needs one shell alongside the moved pane, got %+v, %v", got, err)
 	}
@@ -51,48 +51,24 @@ func TestPlanAfterRemoteRestart(t *testing.T) {
 	t.Parallel()
 
 	s := remoteSession{Host: "devbox", Path: "/work", Name: "work", Connection: "a", target: tmux.Session{ID: "$0"}}
-	p := tmux.Attachment{ID: "%1", Host: s.Host, Connection: "a", Terminal: s.prefix() + "repo-AAAAAAAAAAAAA", Dead: true, ExitStatus: "255"}
+	p := tmux.Attachment{ID: "%1", Host: s.Host, Connection: "a", Terminal: s.prefix() + "repo-AAAAAAAAAAAAA", Dead: true}
 
 	panes := map[string]tmux.Attachment{p.ID: p}
 	for _, tc := range []struct {
-		mode planMode
+		bare bool
 		want []window
 	}{
-		{reconnectOnly, nil},
-		{openProject, []window{{role: "repo"}, {role: "editor"}, {role: "codex"}}},
-		{openBare, []window{{role: "shell"}}},
+		{false, []window{{role: "repo"}, {role: "editor"}, {role: "codex"}}},
+		{true, []window{{role: "shell"}}},
 	} {
-		got, err := s.plan(panes, zmx.Inventory{}, tc.mode)
+		got, err := s.plan(panes, zmx.Inventory{}, tc.bare)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if got.rebuild != (tc.mode != reconnectOnly) || !reflect.DeepEqual(got.start, tc.want) || !slices.Equal(got.ended, []tmux.Attachment{p}) {
-			t.Fatalf("mode=%d plan=%+v", tc.mode, got)
+		if !got.rebuild || !reflect.DeepEqual(got.start, tc.want) || !slices.Equal(got.ended, []tmux.Attachment{p}) {
+			t.Fatalf("bare=%t plan=%+v", tc.bare, got)
 		}
-	}
-}
-
-func TestRecoverySkipsMissingAndDefersUnreachable(t *testing.T) {
-	t.Parallel()
-
-	s := remoteSession{Host: "devbox", Connection: "a"}
-
-	panes := map[string]tmux.Attachment{}
-	for _, role := range []string{"repo", "editor", "shell"} {
-		panes[role] = tmux.Attachment{Host: s.Host, Connection: "a", ID: role, Terminal: zmx.NewID(s.prefix(), role), Dead: true, ExitStatus: "255"}
-	}
-
-	inventory := zmx.Inventory{panes["editor"].Terminal: zmx.Unreachable, panes["shell"].Terminal: zmx.Detached}
-
-	got, err := s.plan(panes, inventory, reconnectOnly)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !slices.Equal(got.ended, []tmux.Attachment{panes["repo"]}) || !slices.Equal(got.deferred, []string{"editor"}) ||
-		len(got.start) != 1 || got.start[0].pane != panes["shell"] {
-		t.Fatalf("recovery plan = %+v", got)
 	}
 }
 
@@ -115,46 +91,6 @@ func TestReopenSelectsTheSessionEvenAfterRename(t *testing.T) {
 	} {
 		if _, s := matchingSessions(sessions, "dev", tc.dir, tc.name); s.Connection != tc.connection {
 			t.Errorf("reopen %s %q selected %q, want %q", tc.dir, tc.name, s.Connection, tc.connection)
-		}
-	}
-}
-
-func TestRecoveryOnlyRetriesSSHFailuresOnThisConnection(t *testing.T) {
-	t.Parallel()
-
-	const terminal = "tm-1234567890abcdef1234.shell-AAAAAAAAAAAAA"
-
-	panes := map[string]tmux.Attachment{
-		"%1": {ID: "%1", Host: "dev", Connection: "a", Terminal: terminal, Dead: true, ExitStatus: "255"},
-		"%2": {ID: "%2", Host: "dev", Connection: "a", Terminal: terminal, Dead: true, ExitStatus: "1"},
-		"%3": {ID: "%3", Host: "dev", Connection: "a", Terminal: terminal},
-		"%4": {ID: "%4", Host: "dev", Connection: "b", Terminal: terminal, Dead: true, ExitStatus: "255"},
-		"%5": {ID: "%5", Host: "dev", Connection: "a", Dead: true, ExitStatus: "255"},
-		"%6": {ID: "%6", Host: "dev", Connection: "a", Terminal: terminal, Dead: true, ExitStatus: "255", NeedsSignIn: true},
-		"%7": {ID: "%7", Host: "dev", Connection: "a", Terminal: terminal, Dead: true, ExitStatus: "255", Ended: true},
-		"%8": {ID: "%8", Host: "other", Connection: "a", Terminal: terminal, Dead: true, ExitStatus: "255"},
-	}
-
-	s := remoteSession{Host: "dev", Connection: "a"}
-
-	got, err := s.plan(panes, zmx.Inventory{terminal: zmx.Detached}, reconnectOnly)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(got.start) != 1 || got.start[0].pane != panes["%1"] || got.live || len(got.ended) != 0 {
-		t.Fatalf("expected only %%1 to be retried, got %+v", got)
-	}
-}
-
-func TestFailedPaneLookupKeepsReattachmentRetryable(t *testing.T) {
-	t.Setenv("PATH", t.TempDir()) // tmux is unavailable before the helper can record a new connection.
-
-	const terminal = "tm-1234567890abcdef1234.shell-AAAAAAAAAAAAA"
-	for request, want := range map[string]int{terminal: 255, "shell": 1} {
-		code, err := AttachPane(t.Context(), request, "")
-		if err == nil || code != want {
-			t.Fatalf("attachPane(%s) = %d, %v, want status %d", request, code, err, want)
 		}
 	}
 }

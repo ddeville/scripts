@@ -9,116 +9,123 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
-	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/tui"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
-// AttachPane serves one pane, returning its SSH exit status for the pane-died hook.
-func AttachPane(ctx context.Context, requested, reply string, program ...string) (int, error) {
-	var (
-		ready func(string)
-		conn  net.Conn
-	)
+// AttachPane runs the initial program once and keeps the pane attached to
+// that terminal across SSH disconnects.
+func AttachPane(ctx context.Context, requested, reply string, program ...string) error {
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
+	defer cancel()
 
 	// A raw respawn may replay a command whose caller has already left.
+	var conn net.Conn
 	if reply != "" {
 		conn, _ = (&net.Dialer{}).DialContext(ctx, "unix", reply)
-		if conn != nil {
-			defer func() { _ = conn.Close() }()
+	}
 
-			ready = func(id string) {
-				_, _ = io.WriteString(conn, "+"+id)
+	p, err := currentPane(ctx, requested)
+	if err == nil {
+		var ready func()
+		if conn != nil {
+			ready = func() {
+				_, _ = io.WriteString(conn, "+"+p.target.Terminal)
 				_ = conn.Close()
+				conn = nil
 			}
 		}
+
+		err = p.start(ctx, program, ready)
 	}
 
-	status, err := runPane(ctx, requested, program, ready)
-	if err != nil {
-		if conn != nil {
+	if conn != nil {
+		if err != nil {
 			_, _ = io.WriteString(conn, err.Error())
-		} else {
-			_ = tmux.Notify(ctx, "tm: "+tui.CleanLine(err.Error()))
 		}
+
+		_ = conn.Close()
+	} else if reply == "" && err != nil && !errors.Is(err, errDisconnected) {
+		_ = tmux.Notify(ctx, "tm: "+tui.CleanLine(err.Error()))
 	}
 
-	return status, err
+	for errors.Is(err, errDisconnected) {
+		err = p.reconnect(ctx)
+	}
+
+	return err
 }
 
-func runPane(ctx context.Context, requested string, program []string, ready func(string)) (int, error) {
-	// Keep local setup failures retryable when reattaching an existing terminal.
-	failure := 1
-	if zmx.Role(requested) != "" {
-		failure = 255
-	}
+type pane struct {
+	target       tmux.Attachment
+	master       sshmux.Master
+	dir, project string
+}
 
+func currentPane(ctx context.Context, requested string) (pane, error) {
 	id := os.Getenv("TMUX_PANE")
 
 	panes, err := tmux.Attachments(ctx, id)
 	if err != nil {
-		return failure, fmt.Errorf("find attachment: %w", err)
+		return pane{}, fmt.Errorf("find attachment: %w", err)
 	}
 
 	p, ok := panes[id]
 	if !ok {
-		return failure, fmt.Errorf("%w: expected a tmux pane", os.ErrInvalid)
+		return pane{}, fmt.Errorf("%w: expected a tmux pane", os.ErrInvalid)
 	}
 
-	var w remoteSession
-
-	dir := ""
+	var dir, project string
 
 	if p.Terminal == "" {
+		var w remoteSession
 		if err := json.Unmarshal([]byte(os.Getenv(tmux.RemoteEnv)), &w); err != nil {
-			return failure, fmt.Errorf("read remote workspace: %w", err)
+			return pane{}, fmt.Errorf("read remote workspace: %w", err)
 		}
+
+		project = displayName(path.Base(w.Path))
 
 		p.Host, p.Connection, p.Terminal, p.Agent = w.Host, w.Connection, requested, w.Agent
 		if slices.Contains(roles, requested) {
 			dir = w.Path
 			p.Terminal = zmx.NewID(w.prefix(), requested)
 		} else if !strings.HasPrefix(p.Terminal, w.prefix()) {
-			return failure, fmt.Errorf("%w: terminal belongs to another workspace", os.ErrInvalid)
+			return pane{}, fmt.Errorf("%w: terminal belongs to another workspace", os.ErrInvalid)
 		}
 	}
 
 	if zmx.Role(p.Terminal) == "" {
-		return failure, fmt.Errorf("%w: invalid terminal ID", os.ErrInvalid)
+		return pane{}, fmt.Errorf("%w: invalid terminal ID", os.ErrInvalid)
 	}
 
 	master, err := sshmux.ForSession(p.Host, p.Connection)
 	if err != nil {
-		return failure, fmt.Errorf("find pane connection: %w", err)
+		return pane{}, fmt.Errorf("find pane connection: %w", err)
 	}
 
-	sshCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	return pane{target: p, master: master, dir: dir, project: project}, nil
+}
 
-	timer := time.AfterFunc(15*time.Second, cancel)
-	defer timer.Stop()
-
-	// A split or a manual respawn owns its own management slot.
+func (p pane) start(ctx context.Context, program []string, ready func()) error {
 	if ready == nil {
-		m, err := acquire(sshCtx, master)
+		// A split or a manual respawn owns its own management slot.
+		m, err := p.inspect(ctx, p.target.Agent)
 		if err != nil {
-			return failure, err
+			return err
 		}
 		defer m.close()
 
-		if err := m.inspect(sshCtx, p.Agent, ""); err != nil {
-			return failure, fmt.Errorf("reserve management slot: %w", err)
-		}
-
-		ready = func(id string) {
-			if _, err := m.verify(sshCtx, []string{id}); err != nil {
+		ready = func() {
+			if _, err := m.verify(ctx, []string{p.target.Terminal}); err != nil {
 				_ = tmux.Notify(ctx, "tm: "+tui.CleanLine(err.Error()))
 			}
 
@@ -126,47 +133,61 @@ func runPane(ctx context.Context, requested string, program []string, ready func
 		}
 	}
 
-	var project, reconnect string
-
-	if panes[id].Terminal == "" {
-		helper, err := os.Executable()
-		if err != nil {
-			return failure, fmt.Errorf("locate tmux-remote-pane: %w", err)
-		}
-
-		project = displayName(path.Base(w.Path))
-		reconnect = "exec " + shell.Join(helper, "reconnect", master.Host, master.ID)
-	}
-
 	// Record before launching. An ambiguous failure can only reattach here.
-	if err := p.Record(sshCtx, project, reconnect); err != nil {
-		return failure, fmt.Errorf("record remote pane: %w", err)
+	if err := p.target.Record(ctx, p.project); err != nil {
+		return fmt.Errorf("record remote pane: %w", err)
 	}
 
-	output := &paneOutput{opened: func() { ready(p.Terminal); timer.Stop() }}
-
-	code, err := master.RunInteractive(sshCtx, zmx.Attach(p.Terminal, dir, program...), output)
-	if code < 0 {
-		return failure, fmt.Errorf("SSH %s: %w", p.Host, err)
+	err := p.attach(ctx, zmx.Attach(p.target.Terminal, p.dir, program...), ready)
+	if errors.Is(err, sshmux.ErrChannelRefused) && p.project != "" {
+		_ = p.target.CloseOnExit(ctx)
 	}
 
-	if err == nil || output.opened == nil {
-		return code, nil
+	return err
+}
+
+func (p pane) inspect(ctx context.Context, agent string) (*management, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+
+	m, err := acquire(ctx, p.master)
+	if err != nil {
+		cancel()
+		return nil, err
 	}
 
-	if errors.Is(err, sshmux.ErrChannelRefused) {
-		if panes[id].Terminal == "" {
-			_ = p.CloseOnExit(ctx)
-		}
-
-		return code, fmt.Errorf("%w on %s (one MaxSessions slot is reserved for management)", sshmux.ErrChannelRefused, p.Host)
+	m.cancel = cancel
+	if err := m.inspect(ctx, agent, ""); err != nil {
+		m.close()
+		return nil, fmt.Errorf("reserve management slot: %w", err)
 	}
 
-	if failure == 255 {
-		code = 255
-	}
+	return m, nil
+}
 
-	return code, fmt.Errorf("SSH %s: %w", p.Host, err)
+var errDisconnected = errors.New("SSH disconnected")
+
+func (p pane) attach(ctx context.Context, command string, ready func()) error {
+	sshCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	timer := time.AfterFunc(15*time.Second, cancel)
+	defer timer.Stop()
+
+	output := &paneOutput{opened: func() { timer.Stop(); ready() }}
+
+	code, err := p.master.RunInteractive(sshCtx, command, output)
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("attach pane: %w", ctx.Err())
+	case errors.Is(err, sshmux.ErrChannelRefused):
+		return fmt.Errorf("%w on %s (one MaxSessions slot is reserved for management)", err, p.target.Host)
+	case code == 255:
+		return errDisconnected
+	case err != nil:
+		return fmt.Errorf("SSH %s: %w", p.target.Host, err)
+	default:
+		return nil
+	}
 }
 
 type paneOutput struct{ opened func() }

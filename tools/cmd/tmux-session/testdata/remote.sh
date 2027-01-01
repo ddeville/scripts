@@ -70,6 +70,7 @@ configure
 cat >"$root/bin/ssh" <<EOF
 #!/bin/sh
 if [ "\$1" = -a ]; then echo "\$3" >>"$root/calls"; fi
+if [ "\$3" = -fN ] && [ -e "$root/offline" ]; then exit 255; fi
 exec "$ssh" -F "$root/ssh_config" "\$@"
 EOF
 cat >"$root/bin/zmx" <<EOF
@@ -84,12 +85,12 @@ cat >"$root/bin/codex" <<'EOF'
 if [ "$1" = fork ]; then
   printf '%s\n' "$PWD" "$@" >>"$HOME/forks"
 fi
-exec sleep 120
+exec cat >>"$HOME/codex-input"
 EOF
 chmod +x "$root/bin/"*
 
 panes() {
-  tmux list-panes -a -F '#{pane_id} #{@tm_terminal} #{pane_dead} #{@tm_sign_in} #{@tm_ended}' | sort
+  tmux list-panes -a -F '#{pane_id} #{@tm_terminal} #{?pane_dead,#{?@tm_sign_in,sign-in,#{remain-on-exit-format}},#{?@tm_reconnecting,waiting,live}}' | sort
 }
 
 wait_for() {
@@ -119,8 +120,8 @@ expect_failure() {
 
 open() { "$cli" --no-switch --host fixture "$@"; }
 same_panes() { [[ $(panes) == "$original" ]]; }
-signed_out() { grep -q "^$repo .* 1 1 " <<<"$(panes)"; }
-ended() { [[ $(panes | grep -c ' 1  1$') == 3 ]]; }
+signed_out() { grep -q "^$repo .* sign-in$" <<<"$(panes)"; }
+ended() { [[ $(panes | grep -c 'Remote terminal ended$') == 3 ]]; }
 disconnect() { ssh -S "$socket" -O exit fixture; }
 
 thread=12345678-1234-1234-1234-123456789012
@@ -128,8 +129,8 @@ thread=12345678-1234-1234-1234-123456789012
 [[ $(tmux display-message -p -t r/project '#{window_name}') == codex ]]
 [[ $(tmux display-message -p -t %0 '#{session_name} #{@tm_host}') == 'r/project fixture' ]]
 original=$(panes)
-pid=$(tmux display-message -p -t %0 '#{pane_pid}')
-new_process() { [[ $(tmux display-message -p -t %0 '#{pane_pid}') != "$pid" ]] && [[ $("$zmx" list | grep -c 'clients=1') == 3 ]]; }
+wrappers() { tmux list-panes -a -F '#{pane_id} #{pane_pid}' | sort; }
+original_wrappers=$(wrappers)
 [[ $(wc -l <<<"$original") == 3 ]]
 sockets=("$XDG_CACHE_HOME"/tmux-session/ssh-*)
 socket=${sockets[0]}
@@ -143,9 +144,19 @@ same_panes
 # A fourth pane would leave no management slot.
 tmux split-window -d -t %0
 wait_for same_panes
+touch "$root/offline"
 disconnect
-wait_for new_process
-wait_for same_panes
+offline() { [[ $(panes | grep -c ' waiting$') == 3 ]]; }
+wait_for offline
+codex=$(panes | awk '/\.codex-/ {print $1}')
+tmux send-keys -t "$codex" offline Enter
+mv "$root/offline" "$root/online"
+reconnected() { same_panes && [[ $("$zmx" list | grep -c 'clients=1') == 3 ]]; }
+wait_for reconnected
+[[ $(wrappers) == "$original_wrappers" ]]
+tmux send-keys -t "$codex" online Enter
+wait_for grep -q '^online$' "$root/server/codex-input"
+[[ $(cat "$root/server/codex-input") == online ]]
 
 # Reopening and reconnecting must preserve the original fork and its launch policy.
 expected=$(printf '%s\n' "$root/server/project" fork --approve-for-me --cd "$root/server/project" -- "$thread")
@@ -155,13 +166,13 @@ expected=$(printf '%s\n' "$root/server/project" fork --approve-for-me --cd "$roo
 # disappears during the outage it must not block recovery of the survivor.
 configure host 2
 disconnect
-waiting() { [[ $(panes | grep -c ' 1  ') == 2 && $("$zmx" list | grep -c 'clients=1') == 1 ]]; }
+waiting() { [[ $(panes | grep -c ' waiting$') == 2 && $("$zmx" list | grep -c 'clients=1') == 1 ]]; }
 wait_for waiting
-gone=$(panes | awk '$3==1 {print $2;exit}')
+gone=$(panes | awk '$3=="waiting" {print $2;exit}')
 "$zmx" kill "$gone"
 configure
 disconnect
-partial() { [[ $(panes | grep -c ' 0  $') == 2 && $(panes | grep -c ' 1  1$') == 1 ]]; }
+partial() { [[ $(panes | grep -c ' live$') == 2 && $(panes | grep -c 'Remote terminal ended$') == 1 ]]; }
 wait_for partial
 
 # Reopening explicitly after the server loses all zmx state creates a layout.
@@ -169,7 +180,7 @@ configure host 4 empty
 disconnect
 wait_for ended
 "$root/fork" fixture project ""
-[[ $(panes | grep -c ' 0  $') == 3 ]]
+[[ $(panes | grep -c ' live$') == 3 ]]
 [[ $(tmux display-message -p -t r/project '#{window_name}') == codex ]]
 picker_started() { grep -q '^--all$' "$root/server/forks"; }
 wait_for picker_started
@@ -195,10 +206,10 @@ tmux-remote-pane close "$window"
 only_repo() { [[ $(panes | wc -l) == 1 && $(panes) == "$repo "* ]]; }
 wait_for only_repo
 
-# Move the last window away, lose the original session, and require a new
+# Move the last pane away, lose the original session, and require a new
 # login after the original master has failed a host key check.
 tmux new-session -d -s local sleep 120
-tmux move-window -s "$(tmux display-message -p -t "$repo" '#{window_id}')" -t local:
+tmux join-pane -d -s "$repo" -t local:
 configure other_host 4 empty
 disconnect
 wait_for signed_out

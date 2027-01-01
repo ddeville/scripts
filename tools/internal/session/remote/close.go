@@ -40,7 +40,7 @@ func ClosePanes(ctx context.Context, target string) error {
 			groups[master] = append(groups[master], p)
 		}
 
-		if p.Dead || p.Terminal == "" {
+		if p.Dead || p.Reconnecting || p.Terminal == "" {
 			local = append(local, p)
 		}
 	}
@@ -77,7 +77,7 @@ func stopTerminals(ctx context.Context, master sshmux.Master, panes []tmux.Attac
 	var live, dead []string
 
 	for _, p := range panes {
-		if p.Dead {
+		if p.Dead || p.Reconnecting {
 			dead = append(dead, p.Terminal)
 		} else {
 			live = append(live, p.Terminal)

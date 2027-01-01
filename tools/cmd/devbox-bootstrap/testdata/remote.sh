@@ -140,14 +140,16 @@ thread=$(wait_for thread_for_pane)
 echo "Reconnecting to $thread after losing SSH"
 pid=$(tmux display-message -p -t "$pane" '#{pane_pid}')
 sockets=("$XDG_CACHE_HOME"/tmux-session/ssh-*)
+master=$(ssh -S "${sockets[0]}" -O check fixture 2>&1)
 ssh -S "${sockets[0]}" -O exit fixture
 
-# A cached status row is insufficient. Require a new live attachment and
-# read the original conversation through the reconnected app-server proxy.
+# Require the same wrapper, a live remote attachment and a fresh read of
+# the original conversation through the reconnected app-server proxy.
 reconnected() {
-  local state
-  state=$(tmux display-message -p -t "$pane" '#{pane_dead}/#{pane_pid}')
-  [[ $state == 0/* && $state != "0/$pid" && $(thread_for_pane) == "$thread" ]] &&
+  local state current
+  current=$(ssh -S "${sockets[0]}" -O check fixture 2>&1) && [[ $current != "$master" ]] || return 1
+  state=$(tmux display-message -p -t "$pane" '#{pane_dead}/#{pane_pid}/#{@tm_reconnecting}')
+  [[ $state == "0/$pid/" && $(thread_for_pane) == "$thread" ]] &&
     tmux-agent-status status --detail "$thread" 2>"$root/detail.err" |
     jq -e --arg id "$thread" --arg prompt "$prompt" '.id == $id and .initial_prompt == $prompt' >/dev/null
 }

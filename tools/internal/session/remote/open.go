@@ -203,12 +203,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request string, 
 		return tmux.Session{}, false, fmt.Errorf("find existing remote panes: %w", err)
 	}
 
-	mode := openProject
-	if options.Bare {
-		mode = openBare
-	}
-
-	plan, err := s.plan(panes, m.inventory, mode)
+	plan, err := s.plan(panes, m.inventory, options.Bare)
 	if err != nil {
 		return tmux.Session{}, false, err
 	}

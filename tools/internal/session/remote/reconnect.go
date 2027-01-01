@@ -5,155 +5,99 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/sshmux"
-	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/tui"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
-// Reconnect runs on pane-died. A dropped master can interrupt many panes at
-// once. Elect one recovery job under the session lock, and release it under
-// that same lock so a new failure during the last attempt is never missed.
-func Reconnect(ctx context.Context, host, id string) error {
-	master, err := sshmux.ForSession(host, id)
+var errEnded = errors.New("remote terminal ended")
+
+// Each pane recovers only its own terminal. No connection lock is held
+// during backoff, so siblings, explicit opens and closes can make progress.
+func (p pane) reconnect(ctx context.Context) error {
+	agent, err := p.target.BeginReconnect(ctx)
 	if err != nil {
-		return fmt.Errorf("find session connection: %w", err)
+		return fmt.Errorf("mark pane disconnected: %w", err)
 	}
 
-	return reconnect(ctx, master)
-}
+	var (
+		delay   time.Duration
+		failure string
+	)
 
-func reconnect(ctx context.Context, master sshmux.Master) error {
-	m, err := acquire(ctx, master)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if m != nil {
-			m.close()
-		}
-	}()
-
-	job, err := os.OpenFile(master.Socket+".retry", os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- Private SSH socket directory.
-	if err != nil {
-		return fmt.Errorf("open recovery lock: %w", err)
-	}
-	defer func() { _ = job.Close() }()
-
-	if err := syscall.Flock(int(job.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil
-		}
-
-		return fmt.Errorf("lock recovery: %w", err)
-	}
-
-	for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
-		err := m.recoverPanes(ctx)
-		if err == nil || errors.Is(err, sshmux.ErrSignIn) {
-			_ = os.Remove(job.Name()) // Job locks are opened only while the session lock is held.
-			return nil
-		}
-
-		m.close()
-
-		if delay == 4*time.Second {
-			_ = tmux.Notify(ctx, "tm: retrying recovery for "+master.Host+" · "+tui.CleanLine(err.Error()))
-		}
-
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(delay):
-		}
-
-		m, err = acquire(ctx, master)
+	for ctx.Err() == nil {
+		restore, err := muteInput()
 		if err != nil {
 			return err
 		}
-	}
-}
 
-func (m *management) recoverPanes(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	defer m.closeChannel()
+		// Keep the latest failure visible without filling scrollback overnight.
+		_, _ = fmt.Fprintf(os.Stdout, "\033[?1049l\033[0m\033[?25h\033[H\033[JDisconnected from %s · Reconnecting…\r\n%s\r\n", p.target.Host, failure)
 
-	panes, err := tmux.Attachments(ctx, "")
-	if err != nil {
-		return fmt.Errorf("inspect interrupted panes: %w", err)
-	}
+		m, err := p.waitForTerminal(ctx, agent, delay)
+		if restoreErr := restore(); restoreErr != nil {
+			if m != nil {
+				m.close()
+			}
 
-	s := remoteSession{Host: m.master.Host, Connection: m.master.ID}
-
-	var first tmux.Attachment
-
-	for _, p := range panes {
-		if s.interrupted(p) {
-			first = p
-			break
+			return restoreErr
 		}
-	}
 
-	if first.ID == "" {
-		return nil
-	}
+		switch {
+		case errors.Is(err, sshmux.ErrSignIn):
+			_ = p.target.RequireSignIn(ctx)
+			return err
+		case errors.Is(err, errEnded):
+			_ = p.target.MarkEnded(ctx)
+			return err
+		case err == nil:
+			opened := false
+			err = p.attach(ctx, zmx.Attach(p.target.Terminal, ""), func() {
+				opened = true
 
-	connectErr := m.inspect(ctx, first.Agent, "")
-	if connectErr != nil && !errors.Is(connectErr, sshmux.ErrSignIn) {
-		return fmt.Errorf("restore connection: %w", connectErr)
-	}
+				m.close()
 
-	// Another pane may have moved or lost its connection during the login.
-	panes, err = tmux.Attachments(ctx, "")
-	if err != nil {
-		return fmt.Errorf("inspect interrupted panes: %w", err)
-	}
+				_ = p.target.EndReconnect(ctx)
+			})
 
-	if connectErr != nil {
-		for _, p := range panes {
-			if s.interrupted(p) {
-				_ = p.RequireSignIn(ctx)
+			m.close()
+
+			if opened || err == nil {
+				return err
 			}
 		}
 
-		return connectErr
+		failure = tui.CleanLine(err.Error())
+		delay = min(max(time.Second, 2*delay), 30*time.Second)
 	}
 
-	plan, err := s.plan(panes, m.inventory, reconnectOnly)
-	if err != nil {
-		return err
-	}
-
-	for _, p := range plan.ended {
-		if err := p.MarkEnded(ctx); err != nil {
-			return fmt.Errorf("mark ended pane: %w", err)
-		}
-	}
-
-	// The hook runs tmux-remote-pane by absolute path. The tmux server's
-	// PATH can differ from the workstation shell that opened the session.
-	helper, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("locate tmux-remote-pane: %w", err)
-	}
-
-	if _, err := m.startPanes(ctx, nil, plan.start, helper); err != nil {
-		return err
-	}
-
-	if len(plan.deferred) > 0 {
-		return fmt.Errorf("%w: zmx terminals unreachable: %s", os.ErrDeadlineExceeded, strings.Join(plan.deferred, ", "))
-	}
-
-	return nil
+	return fmt.Errorf("reconnect pane: %w", ctx.Err())
 }
 
-func (s remoteSession) interrupted(p tmux.Attachment) bool {
-	return p.Host == s.Host && p.Connection == s.Connection && p.Dead && p.ExitStatus == "255" &&
-		!p.NeedsSignIn && !p.Ended && zmx.Role(p.Terminal) != ""
+func (p pane) waitForTerminal(ctx context.Context, agent string, delay time.Duration) (*management, error) {
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for reconnect: %w", ctx.Err())
+	case <-time.After(delay):
+	}
+
+	m, err := p.inspect(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+
+	switch m.inventory[p.target.Terminal] {
+	case zmx.Missing:
+		m.close()
+		return nil, errEnded
+	case zmx.Unreachable:
+		m.close()
+		return nil, fmt.Errorf("%w: terminal unreachable", os.ErrDeadlineExceeded)
+	case zmx.Attached, zmx.Detached:
+		_, _ = fmt.Fprint(os.Stdout, "\033[2J\033[HAttaching…\r\n")
+	}
+
+	return m, nil
 }
