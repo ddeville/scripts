@@ -255,9 +255,14 @@ func (s remoteSession) open(ctx context.Context, m *management, request string, 
 		_ = tmux.Notify(ctx, message)
 	}
 
-	// Discard obsolete placeholders only once a replacement layout is usable.
+	// A wrapper waiting for login can exit once the terminal is known gone.
+	// Retain the old layout if rebuilding the whole session failed.
 	for _, p := range plan.ended {
-		if p.SessionID == s.target.ID && plan.rebuild && started {
+		if plan.rebuild && !started {
+			continue
+		}
+
+		if p.NeedsSignIn || plan.rebuild && p.SessionID == s.target.ID {
 			if err := p.KillPane(ctx); err != nil {
 				return tmux.Session{}, false, fmt.Errorf("retire ended pane: %w", err)
 			}

@@ -46,9 +46,6 @@ func (p pane) reconnect(ctx context.Context) error {
 		}
 
 		switch {
-		case errors.Is(err, sshmux.ErrSignIn):
-			_ = p.target.RequireSignIn(ctx)
-			return err
 		case errors.Is(err, errEnded):
 			_ = p.target.MarkEnded(ctx)
 			return err
@@ -84,6 +81,17 @@ func (p pane) waitForTerminal(ctx context.Context, agent string, delay time.Dura
 	}
 
 	m, err := p.inspect(ctx, agent)
+	if errors.Is(err, sshmux.ErrSignIn) {
+		// Keep input muted and accept closes until tm replaces this wrapper.
+		_, _ = fmt.Fprintf(os.Stdout, "\033[H\033[JCheck SSH and rerun tm.\r\n%s\r\n", tui.CleanLine(err.Error()))
+
+		if markErr := p.target.RequireSignIn(ctx); markErr != nil {
+			return nil, fmt.Errorf("mark sign-in required: %w", markErr)
+		}
+
+		<-ctx.Done()
+	}
+
 	if err != nil {
 		return nil, err
 	}

@@ -67,7 +67,7 @@ func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inve
 		}
 
 		attached[p.Terminal] = true
-		if !p.Dead {
+		if !p.Dead && !p.NeedsSignIn {
 			if p.SessionID == s.target.ID {
 				result.live = true
 			} else {
