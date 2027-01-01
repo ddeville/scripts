@@ -3,13 +3,14 @@
 # Exercise the built CLI with real local tmux and zmx. SSH runs over a pipe.
 # Run from tools/ in Fish on Linux with tmux, ssh, sshd and zmx on PATH.
 #   set build_dir (mktemp -d)
-#   go build -o "$build_dir/tmux-session" ./cmd/tmux-session
+#   go build -o "$build_dir/" ./cmd/tmux-session ./cmd/tmux-remote-pane
 #   bash cmd/tmux-session/testdata/remote.sh "$build_dir/tmux-session"
 
 set -Eeu -o pipefail
 trap 'printf "Remote workspace check failed on line %s while running %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
-cli=$1
+cli=$(realpath "$1")
+bindir=$(dirname "$cli")
 ssh=$(command -v ssh)
 sshd=$(command -v sshd)
 zmx=$(command -v zmx)
@@ -19,7 +20,7 @@ export HOME="$root/client" TMUX_TMPDIR="$root/client" SHELL=/bin/sh TERM=xterm-2
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" ZMX_DIR="$root/zmx"
 mkdir -p "$HOME" "$root/bin" "$root/server/.local" "$root/server/project" "$root/server/other"
 ln -s "$root/bin" "$root/server/.local/bin"
-export PATH="$root/bin:$PATH"
+export PATH="$root/bin:$bindir:$PATH"
 
 cleanup() {
   tmux -S "$TMUX_TMPDIR/tmux-$(id -u)/default" kill-server 2>/dev/null || :
@@ -167,11 +168,11 @@ tmux split-window -d -t "$editor" sleep 100
 window=$(tmux display-message -p -t "$editor" '#{window_id}')
 touch "$root/ignore-kill"
 before=$(panes)
-expect_failure 'still running' "$cli" --remote-close "$window"
+expect_failure 'still running' tmux-remote-pane close "$window"
 [[ $(panes) == "$before" ]]
 mv "$root/ignore-kill" "$root/allow-kill"
 : >"$root/calls"
-"$cli" --remote-close "$window"
+tmux-remote-pane close "$window"
 [[ $(wc -l <"$root/calls") == 1 ]]
 only_repo() { [[ $(panes | wc -l) == 1 && $(panes) == "$repo "* ]]; }
 wait_for only_repo
@@ -198,13 +199,13 @@ mv "$root/fail" "$root/disabled"
 socket=$(tail -1 "$root/calls")
 failed_pane() { tmux list-panes -s -t r/other -F '#{pane_id}' | head -1; }
 disconnect
-"$cli" --remote-close "$(failed_pane)"
+tmux-remote-pane close "$(failed_pane)"
 disconnect
 dead=$(failed_pane)
 tmux split-window -d -t "$dead"
 split_ready() { [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=1') == 3 ]]; }
 wait_for split_ready
-"$cli" --remote-close "$(tmux display-message -p -t "$dead" '#{window_id}')"
+tmux-remote-pane close "$(tmux display-message -p -t "$dead" '#{window_id}')"
 
 open other
 [[ $(ZMX_DIR="$root/empty" "$zmx" list | grep -c 'clients=1') == 5 ]]

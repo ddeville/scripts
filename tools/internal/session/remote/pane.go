@@ -131,11 +131,11 @@ func runPane(ctx context.Context, requested string, ready func(string)) (int, er
 	if panes[id].Terminal == "" {
 		helper, err := os.Executable()
 		if err != nil {
-			return failure, fmt.Errorf("locate tmux-session: %w", err)
+			return failure, fmt.Errorf("locate tmux-remote-pane: %w", err)
 		}
 
 		project = displayName(path.Base(w.Path))
-		reconnect = "exec " + shell.Join(helper, "--host", master.Host, "--reconnect", master.ID)
+		reconnect = "exec " + shell.Join(helper, "reconnect", master.Host, master.ID)
 	}
 
 	// Record before launching. An ambiguous failure can only reattach here.

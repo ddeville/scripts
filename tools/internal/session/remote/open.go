@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"strings"
 	"time"
@@ -67,6 +68,11 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 		return tmux.Session{}, false, fmt.Errorf("%w: expected an SSH host and remote path", os.ErrInvalid)
 	}
 
+	helper, err := exec.LookPath("tmux-remote-pane")
+	if err != nil {
+		return tmux.Session{}, false, fmt.Errorf("locate tmux-remote-pane: %w", err)
+	}
+
 	if request == "~" {
 		request = "."
 	}
@@ -111,7 +117,7 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 
 		owner := known[m.dir]
 		if err == nil && owner.target.ID == candidate.target.ID {
-			return owner.open(ctx, m, request, name, bare)
+			return owner.open(ctx, m, request, name, bare, helper)
 		}
 
 		m.close()
@@ -130,7 +136,7 @@ func Open(ctx context.Context, host, request, name string, bare bool) (tmux.Sess
 	return tmux.Session{}, false, fmt.Errorf("%w: remote workspace changed while opening %s", os.ErrInvalid, request)
 }
 
-func (s remoteSession) open(ctx context.Context, m *management, request, name string, bare bool) (tmux.Session, bool, error) {
+func (s remoteSession) open(ctx context.Context, m *management, request, name string, bare bool, helper string) (tmux.Session, bool, error) {
 	defer m.close()
 
 	if !path.IsAbs(m.dir) || !utf8.ValidString(m.dir) {
@@ -197,11 +203,11 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 		}
 	}
 
-	started, startErr := m.startPanes(ctx, &s.target, primary)
+	started, startErr := m.startPanes(ctx, &s.target, primary, helper)
 	m.close()
 
 	for connection, windows := range moved {
-		startErr = errors.Join(startErr, s.resumeMoved(ctx, connection, windows))
+		startErr = errors.Join(startErr, s.resumeMoved(ctx, connection, windows, helper))
 	}
 
 	if len(plan.deferred) > 0 {
@@ -232,7 +238,7 @@ func (s remoteSession) open(ctx context.Context, m *management, request, name st
 	return s.target, created, nil
 }
 
-func (s remoteSession) resumeMoved(ctx context.Context, connection string, windows []window) error {
+func (s remoteSession) resumeMoved(ctx context.Context, connection string, windows []window, helper string) error {
 	master, err := sshmux.ForSession(s.Host, connection)
 	if err != nil {
 		return fmt.Errorf("find original connection: %w", err)
@@ -248,7 +254,7 @@ func (s remoteSession) resumeMoved(ctx context.Context, connection string, windo
 		return err
 	}
 
-	_, err = m.startPanes(ctx, nil, windows)
+	_, err = m.startPanes(ctx, nil, windows, helper)
 
 	return err
 }

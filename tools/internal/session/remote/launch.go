@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,15 +19,12 @@ import (
 )
 
 // Give sshd the real requests in order, with the management slot occupied.
-func (m *management) startPanes(ctx context.Context, target *tmux.Session, windows []window) (bool, error) {
+func (m *management) startPanes(ctx context.Context, target *tmux.Session, windows []window, helper string) (bool, error) {
 	if len(windows) == 0 {
 		return false, nil
 	}
 
-	helper, err := os.Executable()
-	if err != nil {
-		return false, fmt.Errorf("locate tmux-session: %w", err)
-	}
+	var err error
 
 	ids := make([]string, 0, len(windows))
 	for i, win := range windows {
@@ -76,7 +72,7 @@ func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply 
 
 	defer func() { _ = listener.Close() }()
 
-	command := []string{helper, "--remote-pane", cmp.Or(w.terminal, w.role), "--pane-reply", reply}
+	command := []string{helper, "attach", cmp.Or(w.terminal, w.role), "--reply", reply}
 	switch {
 	case w.pane.ID != "":
 		err = w.pane.Resume(ctx, command...)
@@ -133,7 +129,7 @@ func createRemote(ctx context.Context, target *tmux.Session, role string, comman
 
 	target.Name = tmux.AvailableName(sessions, target.Name)
 
-	defaultCommand := "exec " + shell.Join(command[0], "--remote-pane", "shell")
+	defaultCommand := "exec " + shell.Join(command[0], "attach", "shell")
 
 	target.ID, err = tmux.NewRemoteSession(ctx, *target, role, defaultCommand, command...)
 	if err != nil {
