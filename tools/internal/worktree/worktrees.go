@@ -15,6 +15,7 @@ import (
 
 // Info describes a managed checkout and its associated session.
 type Info struct {
+	Host        string       `json:"host,omitempty"`
 	Repo        string       `json:"repo"`
 	Name        string       `json:"name"`
 	Path        string       `json:"path"`
@@ -22,7 +23,17 @@ type Info struct {
 	Note        string       `json:"note,omitempty"`
 	Status      string       `json:"status"`
 	StatusError string       `json:"status_error,omitempty"`
+	Changes     string       `json:"-"`
 	Session     tmux.Session `json:"session"`
+}
+
+// Location distinguishes identical absolute checkout paths on different hosts.
+func (i Info) Location() string {
+	if i.Host != "" {
+		return i.Host + ":" + i.Path
+	}
+
+	return i.Path
 }
 
 // DefaultRoot honors GIT_SRC_WORKTREE_DIR or uses ~/src/worktrees.

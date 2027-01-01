@@ -57,7 +57,13 @@ type openMsg struct {
 
 var errStaleStatus = errors.New("status is stale; wait for a fresh update")
 
-func (m *model) Init() tea.Cmd { return tea.Batch(m.agents.Init(m.ctx), m.worktrees.Init(m.ctx)) }
+func (m *model) Init() tea.Cmd {
+	if m.area == WorktreesArea {
+		return tea.Batch(m.agents.Init(m.ctx), m.worktrees.Init(m.ctx))
+	}
+
+	return m.agents.Init(m.ctx)
+}
 
 func (m *model) activePanel() *panel.Model {
 	if m.area == WorktreesArea {
@@ -76,19 +82,15 @@ func (m *model) updatePanels() {
 }
 
 func (m *model) beginCreate() tea.Cmd {
-	source := m.worktrees.Source()
-
 	id := m.agents.OriginID()
 	if m.area == AgentsArea {
 		id = m.agents.Panel.List.SelectedID()
-	} else if selected, ok := m.worktrees.Selected(); ok {
-		source = selected.Path
 	}
 
 	data := m.agents.Snapshot()
 	pending := m.area == WorktreesArea && m.hasOrigin && id == "" && (data.At.IsZero() || data.Pending) && data.Err == nil
 
-	cmd := m.worktrees.BeginCreate(source, id, pending)
+	cmd := m.worktrees.BeginCreate(id, pending, m.area == WorktreesArea)
 	if m.worktrees.Creating() {
 		m.returnArea, m.area = m.area, WorktreesArea
 		m.notice = ""
@@ -227,6 +229,8 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.area = WorktreesArea
 		m.notice = ""
 		m.worktrees.ClearNotice()
+
+		return m.worktrees.Init(m.ctx)
 	case key.Matches(msg, keys.create):
 		return m.beginCreate()
 	case key.Matches(msg, keys.remove) && m.area == WorktreesArea:

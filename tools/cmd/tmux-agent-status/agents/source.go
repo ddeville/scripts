@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/codex"
+	"github.com/ddeville/scripts/tools/internal/codex/remote"
 	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
+	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 // The SSH destination identifies the daemon. Different workspaces on that
@@ -54,21 +56,45 @@ func (s source) master() (sshmux.Master, error) {
 	return master, nil
 }
 
-// RemoteMaster finds a live connection to the same host as the selected agent.
-// Recheck at submission because panes may have moved or reconnected.
+// ConnectedHosts returns one existing connection per destination, including
+// workspaces with no running conversation. It never starts an SSH connection.
+func ConnectedHosts(ctx context.Context) (map[string]sshmux.Master, error) {
+	panes, err := tmux.ListPanes(ctx, "", remote.HostOption)
+	if err != nil {
+		return nil, fmt.Errorf("scan remote panes: %w", err)
+	}
+
+	masters := make(map[string]sshmux.Master)
+
+	for _, pane := range panes {
+		s, ok := paneSource(pane)
+		if !ok || s.host == "" || masters[s.host].ID != "" {
+			continue
+		}
+
+		master, err := s.master()
+		if err != nil {
+			return nil, err
+		}
+
+		masters[s.host] = master
+	}
+
+	return masters, nil
+}
+
+// RemoteMaster rechecks the destination when submitting a worktree request.
 func RemoteMaster(ctx context.Context, host string) (sshmux.Master, error) {
-	panes, err := scanPanes(ctx, "")
+	masters, err := ConnectedHosts(ctx)
 	if err != nil {
 		return sshmux.Master{}, err
 	}
 
-	for _, pane := range panes {
-		if pane.source.host == host {
-			return pane.source.master()
-		}
+	if master, ok := masters[host]; ok {
+		return master, nil
 	}
 
-	return sshmux.Master{}, fmt.Errorf("%w: no active Codex pane on %s", os.ErrNotExist, host)
+	return sshmux.Master{}, fmt.Errorf("%w: no active connection to %s", os.ErrNotExist, host)
 }
 
 func sources(panes []agentPane) map[source][]agentPane {

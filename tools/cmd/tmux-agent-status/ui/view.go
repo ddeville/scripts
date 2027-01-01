@@ -30,13 +30,13 @@ func (m *model) areaHeading() string {
 	return strings.Join(tabs, "  ")
 }
 
-func (m *model) toolbar() string {
+func (m *model) toolbar(actions []key.Binding) string {
 	if m.area == WorktreesArea {
 		help := tui.NewHelp(max(12, m.width-2))
 		help.Styles.ShortKey = tui.Yellow
 		help.Styles.ShortDesc = lipgloss.NewStyle()
 
-		return help.ShortHelpView([]key.Binding{keys.create, keys.remove})
+		return help.ShortHelpView(actions)
 	}
 
 	return m.agents.Toolbar()
@@ -47,21 +47,26 @@ func (m *model) View() tea.View {
 
 	var summary, body, message string
 
+	actions := []key.Binding{keys.create}
+
 	if m.area == WorktreesArea {
 		summary, body, message = m.worktrees.Summary(), m.worktrees.View(), m.worktrees.Message(m.notice)
+		if item, ok := m.worktrees.Selected(); ok && item.Host == "" {
+			actions = append(actions, keys.remove)
+		}
 	} else {
 		summary, body, message = m.agents.Summary(), m.agents.View(), m.agents.Message(m.notice)
 	}
 
-	toolbar := m.toolbar()
+	toolbar := m.toolbar(actions)
 	helpView := tui.NewHelp(width)
 	footer := helpView.ShortHelpView([]key.Binding{keys.jump, panel.Keys.Up, panel.Keys.Down, keys.open, keys.quit})
 
-	controls := []key.Binding{panel.Keys.List, panel.Keys.Details, panel.Keys.Expand, keys.create}
+	controls := append([]key.Binding{panel.Keys.List, panel.Keys.Details, panel.Keys.Expand}, actions...)
 	if m.area == AgentsArea {
 		controls = append([]key.Binding{agentui.Keys.NextFilter, agentui.Keys.Attention}, controls...)
 	} else {
-		controls = append(controls, keys.remove, keys.refresh)
+		controls = append(controls, keys.refresh)
 	}
 
 	help := helpView.ShortHelpView(controls)

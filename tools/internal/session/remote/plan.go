@@ -12,20 +12,20 @@ import (
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
-// A workspace survives renames, moves, and replacement of the local server.
-type workspace struct {
+// Workspace identifies remote terminals across tmux renames and restarts.
+type Workspace struct {
 	Host string `json:"host"`
 	Path string `json:"path"`
 	Name string `json:"name"`
 }
 
-func (w workspace) prefix() string {
+func (w Workspace) prefix() string {
 	sum := sha256.Sum256([]byte(w.Host + "\x00" + w.Path + "\x00" + w.Name))
 	return fmt.Sprintf("tm-%x.", sum[:10])
 }
 
 type remoteSession struct {
-	workspace
+	Workspace
 
 	Request    string `json:"request"`
 	Connection string `json:"connection"`

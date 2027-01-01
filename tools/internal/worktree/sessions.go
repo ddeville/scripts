@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/session"
+	"github.com/ddeville/scripts/tools/internal/session/remote"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
@@ -25,7 +26,12 @@ func MatchSession(item Info, sessions []tmux.Session) tmux.Session {
 	var match tmux.Session
 
 	for _, candidate := range sessions {
-		if candidate.Remote == "" && candidate.Path == item.Path {
+		if item.Host != "" {
+			w := remote.ParseWorkspace(candidate.Remote)
+			if w.Host == item.Host && w.Path == item.Path && (match.ID == "" || w.Name == item.Name) {
+				match = candidate
+			}
+		} else if candidate.Remote == "" && candidate.Path == item.Path {
 			if match.ID == "" || candidate.Name == sessionName(item) {
 				match = candidate
 			}
@@ -37,6 +43,17 @@ func MatchSession(item Info, sessions []tmux.Session) tmux.Session {
 
 // Open reuses a matching session or creates the usual repo/editor/Codex windows.
 func Open(ctx context.Context, item Info) (string, error) {
+	if item.Host != "" {
+		w := remote.ParseWorkspace(item.Session.Remote)
+
+		target, _, err := remote.Open(ctx, item.Host, item.Path, remote.Options{Name: w.Name, Resume: true})
+		if err != nil {
+			return "", fmt.Errorf("open %s: %w", item.Location(), err)
+		}
+
+		return target.ID, nil
+	}
+
 	return ensureSession(ctx, item, sessionOptions{})
 }
 

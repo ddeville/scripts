@@ -51,26 +51,31 @@ func (s *Snapshot) ResolvePane(ctx context.Context, id string) (string, error) {
 	return matched[0], nil
 }
 
-// A title identifies a thread only within its daemon. Any managed shell can
-// run Codex, but a standalone host marker is valid only while its wrapper runs.
+// A managed shell can run Codex at any time. A standalone host marker is
+// valid only while its wrapper runs.
+func paneSource(pane tmux.Pane) (source, bool) {
+	switch {
+	case pane.Dead:
+		return source{}, false
+	case pane.Host != "" || pane.Terminal != "" || pane.Connection != "":
+		if pane.Host == "" || pane.Connection == "" || zmx.Role(pane.Terminal) == "" {
+			return source{}, false
+		}
+
+		return source{host: pane.Host, connection: pane.Connection}, true
+	case pane.Command == "codex-remote" && pane.Marker != "":
+		return source{host: pane.Marker, connection: remote.ConnectionID}, true
+	default:
+		return source{}, pane.Command == "codex"
+	}
+}
+
 func agentPanes(panes []tmux.Pane) []agentPane {
 	var agents []agentPane
 
 	for _, pane := range panes {
-		var s source
-
-		switch {
-		case pane.Dead:
-			continue
-		case pane.Host != "" || pane.Terminal != "" || pane.Connection != "":
-			if pane.Host == "" || pane.Connection == "" || zmx.Role(pane.Terminal) == "" {
-				continue
-			}
-
-			s = source{host: pane.Host, connection: pane.Connection}
-		case pane.Command == "codex-remote" && pane.Marker != "":
-			s = source{host: pane.Marker, connection: remote.ConnectionID}
-		case pane.Command != "codex":
+		s, ok := paneSource(pane)
+		if !ok {
 			continue
 		}
 
