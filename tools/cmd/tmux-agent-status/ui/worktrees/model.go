@@ -59,7 +59,8 @@ func New(root, source string, tasks *tui.Tasks) Model {
 	m.updateTreeList("")
 
 	if w := remote.ParseWorkspace(os.Getenv(tmux.RemoteEnv)); w.Host != "" {
-		m.preferred = worktree.Info{Host: w.Host, Path: w.Path}.Location()
+		origin := worktree.Info{Host: w.Host, Path: w.Path}
+		m.preferred = origin.Location()
 	}
 
 	for _, item := range items {
@@ -167,16 +168,7 @@ func (m *Model) Update(ctx context.Context, message tea.Msg) tea.Cmd {
 			return nil
 		}
 
-		item := &m.byHost[""][msg.index]
-
-		item.Status, item.Changes = "clean", msg.changes
-		if msg.changes != "" {
-			item.Status = "dirty"
-		}
-
-		if msg.err != nil {
-			item.Status, item.StatusError = "unknown", msg.err.Error()
-		}
+		m.byHost[""][msg.index].SetStatus(msg.changes, msg.err)
 
 		if m.nextStatus < len(m.byHost[""]) {
 			cmd = m.treeStatusCommand(ctx, m.nextStatus)

@@ -3,9 +3,11 @@ package worktree
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"path"
+	"os/exec"
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/session/lock"
@@ -14,6 +16,8 @@ import (
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
+
+var errMissingWorktree = errors.New("worktree is missing from the remote PATH. Install it with devbox-bootstrap")
 
 // CreateOnHost prepares a new workspace without requiring an existing session.
 func CreateOnHost(ctx context.Context, host, root string, options CreateOptions) (Info, string, error) {
@@ -63,143 +67,63 @@ func sessionResult(item Info, target tmux.Session, err error) (Info, string, err
 }
 
 func createRemoteWorktree(ctx context.Context, master sshmux.Master, root string, options CreateOptions) (Info, error) {
-	branch, err := options.branch()
-	if err != nil {
-		return Info{}, err
+	args := []string{"create", "--no-tmux", "--json", "-C", options.Directory, "--base", options.Base}
+	if root != "" {
+		args = append(args, "--root", root)
 	}
 
-	dir, err := remoteCheckout(ctx, master, options, branch, root)
-	if err != nil {
-		return Info{}, fmt.Errorf("create worktree on %s: %w", master.Host, err)
+	args = append(args, "--", options.Name)
+
+	var item Info
+	if err := runRemote(ctx, master, &item, args...); err != nil {
+		return Info{}, fmt.Errorf("%s: %w", master.Host, err)
 	}
 
-	return Info{Host: master.Host, Repo: path.Base(path.Dir(dir)), Name: options.Name, Path: dir, Branch: branch}, nil
+	item.Host = master.Host
+
+	return item, nil
 }
 
-const remoteSetup = `unset CDPATH
-root=${1:-${GIT_SRC_WORKTREE_DIR:-$HOME/src/worktrees}}
-case "$root" in
-    '~') root=$HOME ;;
-    '~/'*) root=$HOME/${root#*/} ;;
-    /*) ;;
-    *) root=$HOME/$root ;;
-esac
-`
-
-func remoteCheckout(ctx context.Context, master sshmux.Master, options CreateOptions, branch, root string) (string, error) {
-	const script = `shift
-case "$1" in
-    '~') source=$HOME ;;
-    '~/'*) source=$HOME/${1#*/} ;;
-    *) source=$1 ;;
-esac
-cd -P -- "$source"
-base=$2
-if [ -z "$base" ]; then
-    status=$(git --no-optional-locks status --porcelain --untracked-files=normal)
-    [ -z "$status" ] || { echo 'Source has local changes. Set an explicit base such as HEAD.' >&2; exit 1; }
-    base=HEAD
-fi
-commit=$(git rev-parse --verify --end-of-options "$base^{commit}")
-main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
-dir=$root/${main##*/}/$3
-if [ -e "$dir" ] || [ -L "$dir" ]; then
-    echo "Worktree path already exists: $dir" >&2
-    exit 1
-fi
-git worktree add --no-track -b "$4" -- "$dir" "$commit" >&2
-cd -P -- "$dir"
-printf '%s\000' "$PWD"`
-
-	var dir string
-
-	command := shell.RemoteScript(remoteSetup+script, root, options.Directory, options.Base, options.Name, branch)
-	err := queryRemote(ctx, master, command, func(channel *sshmux.Control) error {
-		var err error
-
-		dir, err = channel.Read()
-		if err != nil {
-			return fmt.Errorf("read checkout path: %w", err)
-		}
-
-		return nil
-	})
-
-	return dir, err
-}
-
-// DiscoverRemote reads all linked checkouts and their Git status in one SSH
-// channel. NUL-delimited fields preserve multiline notes and status output.
+// DiscoverRemote reads checkouts and Git status in one SSH channel.
+// The picker matches them to sessions on the workstation.
 func DiscoverRemote(ctx context.Context, master sshmux.Master) ([]Info, error) {
-	const script = `for dir in "$root"/*/*; do
-    [ -f "$dir/.git" ] || continue
-    (
-        cd -P -- "$dir" || exit 0
-        meta=$(git rev-parse --git-dir 2>/dev/null) || exit 0
-        [ -f "$meta/commondir" ] || exit 0
-        branch=$(git branch --show-current)
-        [ -n "$branch" ] || branch="detached $(git rev-parse --short=8 HEAD)"
-        note=
-        if [ -f "$meta/wt-note" ]; then note=$(cat "$meta/wt-note"); fi
-        status=clean
-        if changes=$(git --no-optional-locks status --short --untracked-files=normal 2>&1); then
-            if [ -n "$changes" ]; then status=dirty; fi
-        else
-            status=unknown
-        fi
-        printf '%s\000' "$PWD" "$branch" "$note" "$status" "$changes"
-    )
-done
-printf '\000'`
-
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	var items []Info
+	if err := runRemote(ctx, master, &items, "list", "--no-tmux", "--json"); err != nil {
+		return nil, err
+	}
 
-	err := queryRemote(ctx, master, shell.RemoteScript(remoteSetup+script), func(channel *sshmux.Control) error {
-		for {
-			dir, err := channel.Read()
-			if err != nil {
-				return fmt.Errorf("read checkout path: %w", err)
-			}
+	for i := range items {
+		items[i].Host = master.Host
+	}
 
-			if dir == "" {
-				return nil
-			}
-
-			item := Info{Host: master.Host, Repo: path.Base(path.Dir(dir)), Name: path.Base(dir), Path: dir}
-			for _, field := range []*string{&item.Branch, &item.Note, &item.Status, &item.Changes} {
-				*field, err = channel.Read()
-				if err != nil {
-					return fmt.Errorf("read checkout at %s: %w", dir, err)
-				}
-			}
-
-			if item.Status == "unknown" {
-				item.StatusError, item.Changes = item.Changes, ""
-			}
-
-			items = append(items, item)
-		}
-	})
-
-	return items, err
+	return items, nil
 }
 
 // Release the source connection lock before remote.Open takes any workspace locks.
-func queryRemote(ctx context.Context, master sshmux.Master, command string, read func(*sshmux.Control) error) error {
+func runRemote(ctx context.Context, master sshmux.Master, result any, args ...string) error {
 	conn, err := lock.Connection(ctx, master)
 	if err != nil {
 		return fmt.Errorf("lock SSH connection: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 
-	channel, err := master.OpenControl(ctx, command)
-	if err != nil {
-		return fmt.Errorf("open management channel: %w", err)
-	}
-	defer func() { _ = channel.Close() }()
+	command := shell.RemoteScript(`exec worktree "$@"`, args...)
 
-	return read(channel)
+	out, err := master.Output(ctx, command)
+	if err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 127 {
+			return errMissingWorktree
+		}
+
+		return fmt.Errorf("SSH: %w", err)
+	}
+
+	if err := json.Unmarshal(out, result); err != nil {
+		return fmt.Errorf("decode remote worktree output: %w", err)
+	}
+
+	return nil
 }

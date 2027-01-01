@@ -39,12 +39,12 @@ func command() *cobra.Command {
 
 			var err error
 
-			options.root, err = filepath.Abs(options.root)
+			options.root, err = filepath.Abs(worktree.ExpandHome(options.root))
 			if err != nil {
 				return fmt.Errorf("resolve worktree directory: %w", err)
 			}
 
-			options.directory, err = filepath.Abs(options.directory)
+			options.directory, err = filepath.Abs(worktree.ExpandHome(options.directory))
 			if err != nil {
 				return fmt.Errorf("resolve source directory: %w", err)
 			}

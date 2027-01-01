@@ -4,6 +4,7 @@ package worktree_test
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -27,6 +28,11 @@ func TestRemoteCreateFromDirtyWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, ".local/bin/worktree"), "../../cmd/worktree") // #nosec G204 -- Fixed package built into the test's private directory.
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build remote worktree: %v\n%s", err, out)
+	}
+
 	const ssh = `#!/bin/sh
 while [ "$#" -gt 1 ]; do shift; done
 exec sh -c "$1"
@@ -37,7 +43,7 @@ exec sh -c "$1"
 
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GIT_SRC_WORKTREE_DIR", filepath.Join(dir, "devbox trees"))
+	t.Setenv("GIT_SRC_WORKTREE_DIR", "~/devbox trees")
 
 	master := sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
 	options := worktree.CreateOptions{Directory: source, Name: "side", Base: "main", NoTmux: true}
@@ -60,14 +66,24 @@ exec sh -c "$1"
 		t.Fatal("uncommitted changes must stay in the source checkout")
 	}
 
-	// A Git-only checkout must be discoverable without a tmux session.
+	// The picker needs both the note and the file list from the remote checkout.
+	const note = "follow up\nwith details"
+	if err := worktree.SetNote(item.Path, note); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(item.Path, "untracked"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	items, err := worktree.DiscoverRemote(t.Context(), master)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(items) != 1 || items[0].Location() != item.Location() || items[0].Branch != item.Branch || items[0].Status != "clean" {
-		t.Fatalf("expected the clean remote branch, got %+v", items)
+	if len(items) != 1 || items[0].Location() != "devbox:"+item.Path || items[0].Branch != item.Branch ||
+		items[0].Note != note || items[0].Status != "dirty" || items[0].Changes != "?? untracked" {
+		t.Fatalf("unexpected remote checkout: %+v", items)
 	}
 }
 
