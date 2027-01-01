@@ -54,7 +54,7 @@ func (w *window) inSession(id string) bool {
 var roles = []string{"repo", "editor", "codex", "shell"}
 
 // An explicit open reconciles the entire workspace, including moved panes.
-func (s remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inventory, bare bool) (plan, error) {
+func (s *remoteSession) plan(panes map[string]tmux.Attachment, inventory zmx.Inventory, bare bool) (plan, error) {
 	var result plan
 
 	prefix := s.prefix()

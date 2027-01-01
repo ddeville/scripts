@@ -2,7 +2,9 @@ package worktree
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
+	"os"
 	"path"
 	"time"
 
@@ -10,40 +12,83 @@ import (
 	"github.com/ddeville/scripts/tools/internal/session/remote"
 	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
+	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
-// CreateRemote checks out a branch on the source host, then opens its own
-// workspace on the workstation. The checkout survives a failed session launch.
+// CreateOnHost prepares a new workspace without requiring an existing session.
+func CreateOnHost(ctx context.Context, host, root string, options CreateOptions) (Info, string, error) {
+	master, err := sshmux.ForSession(host, rand.Text())
+	if err != nil {
+		return Info{}, "", fmt.Errorf("prepare SSH: %w", err)
+	}
+
+	if err := master.Connect(ctx, os.Getenv("SSH_AUTH_SOCK")); err != nil {
+		return Info{}, "", fmt.Errorf("start SSH: %w", err)
+	}
+
+	item, err := createRemoteWorktree(ctx, master, root, options)
+	if err != nil || options.NoTmux {
+		master.Stop(ctx)
+		return item, "", err
+	}
+
+	target, _, err := remote.OpenWithMaster(ctx, master, item.Path, options.remoteSession())
+
+	return sessionResult(item, target, err)
+}
+
+// CreateRemote borrows the source workspace's master only for the checkout.
+// The new workspace opens its own connection.
 func CreateRemote(ctx context.Context, master sshmux.Master, options CreateOptions) (Info, string, error) {
+	item, err := createRemoteWorktree(ctx, master, "", options)
+	if err != nil || options.NoTmux {
+		return item, "", err
+	}
+
+	target, _, err := remote.Open(ctx, master.Host, item.Path, options.remoteSession())
+
+	return sessionResult(item, target, err)
+}
+
+func (o CreateOptions) remoteSession() remote.Options {
+	return remote.Options{Fork: &remote.ForkOptions{Thread: o.Fork}}
+}
+
+func sessionResult(item Info, target tmux.Session, err error) (Info, string, error) {
+	if err != nil {
+		return item, "", fmt.Errorf("worktree created at %s, but session setup failed: %w", item.Location(), err)
+	}
+
+	return item, target.ID, nil
+}
+
+func createRemoteWorktree(ctx context.Context, master sshmux.Master, root string, options CreateOptions) (Info, error) {
 	branch, err := options.branch()
 	if err != nil {
-		return Info{}, "", err
+		return Info{}, err
 	}
 
-	dir, err := remoteCheckout(ctx, master, options, branch)
+	dir, err := remoteCheckout(ctx, master, options, branch, root)
 	if err != nil {
-		return Info{}, "", fmt.Errorf("create worktree on %s: %w", master.Host, err)
+		return Info{}, fmt.Errorf("create worktree on %s: %w", master.Host, err)
 	}
 
-	item := Info{Host: master.Host, Repo: path.Base(path.Dir(dir)), Name: options.Name, Path: dir, Branch: branch}
-	if options.NoTmux {
-		return item, "", nil
-	}
-
-	session, _, err := remote.Open(ctx, master.Host, dir, remote.Options{Fork: &remote.ForkOptions{Thread: options.Fork}})
-	if err != nil {
-		return item, "", fmt.Errorf("worktree created at %s:%s, but session setup failed: %w", master.Host, dir, err)
-	}
-
-	return item, session.ID, nil
+	return Info{Host: master.Host, Repo: path.Base(path.Dir(dir)), Name: options.Name, Path: dir, Branch: branch}, nil
 }
 
 const remoteSetup = `unset CDPATH
-root=${GIT_SRC_WORKTREE_DIR:-$HOME/src/worktrees}
+root=${1:-${GIT_SRC_WORKTREE_DIR:-$HOME/src/worktrees}}
+case "$root" in
+    '~') root=$HOME ;;
+    '~/'*) root=$HOME/${root#*/} ;;
+    /*) ;;
+    *) root=$HOME/$root ;;
+esac
 `
 
-func remoteCheckout(ctx context.Context, master sshmux.Master, options CreateOptions, branch string) (string, error) {
-	const script = `case "$1" in
+func remoteCheckout(ctx context.Context, master sshmux.Master, options CreateOptions, branch, root string) (string, error) {
+	const script = `shift
+case "$1" in
     '~') source=$HOME ;;
     '~/'*) source=$HOME/${1#*/} ;;
     *) source=$1 ;;
@@ -68,7 +113,7 @@ printf '%s\000' "$PWD"`
 
 	var dir string
 
-	command := shell.RemoteScript(remoteSetup+script, options.Directory, options.Base, options.Name, branch)
+	command := shell.RemoteScript(remoteSetup+script, root, options.Directory, options.Base, options.Name, branch)
 	err := queryRemote(ctx, master, command, func(channel *sshmux.Control) error {
 		var err error
 

@@ -19,7 +19,7 @@ func main() {
 type settings struct{ root, directory string }
 
 func command() *cobra.Command {
-	options := &settings{root: worktree.DefaultRoot(), directory: "."}
+	options := &settings{directory: "."}
 
 	cmd := &cobra.Command{
 		Use:           "worktree",
@@ -27,7 +27,16 @@ func command() *cobra.Command {
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("host") {
+				// Resolve both paths on the host, including its default worktree root.
+				return nil
+			}
+
+			if !cmd.Flags().Changed("root") {
+				options.root = worktree.DefaultRoot()
+			}
+
 			var err error
 
 			options.root, err = filepath.Abs(options.root)
@@ -44,7 +53,7 @@ func command() *cobra.Command {
 		},
 	}
 	cmd.SetOut(os.Stdout)
-	cmd.PersistentFlags().StringVar(&options.root, "root", options.root, "directory containing repo/worktree folders")
+	cmd.PersistentFlags().StringVar(&options.root, "root", "", "directory containing repo/worktree folders (defaults to $GIT_SRC_WORKTREE_DIR or ~/src/worktrees)")
 	cmd.AddCommand(createCommand(options), listCommand(options), noteCommand(options), openCommand(options), removeCommand(options))
 
 	return cmd

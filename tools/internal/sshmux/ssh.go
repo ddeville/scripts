@@ -102,6 +102,10 @@ func (d Master) Connect(ctx context.Context, agent string) error {
 
 // Stop discards a provisional master that did not acquire any panes.
 func (d Master) Stop(ctx context.Context) {
+	if _, err := os.Stat(d.Socket); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+
 	_ = exec.CommandContext(ctx, "ssh", "-S", d.Socket, "-O", "exit", "--", d.Host).Run() // #nosec G204 -- The validated destination follows --.
 }
 

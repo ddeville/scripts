@@ -19,7 +19,7 @@ var (
 
 func createCommand(options *settings) *cobra.Command {
 	var (
-		base, fork       string
+		host, base, fork string
 		noTmux, noSwitch bool
 	)
 
@@ -27,8 +27,9 @@ func createCommand(options *settings) *cobra.Command {
 		Use:     "create <name>",
 		Aliases: []string{"new"},
 		Short:   "Create a worktree and open its tmux session",
-		Example: "  wt create --base master --fork=current my-feature",
-		Args:    cli.ExactArgs("worktree name"),
+		Example: `  wt create --base master --fork=current my-feature
+  wt create --host devbox -C src/project --base master my-feature`,
+		Args: cli.ExactArgs("worktree name"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("fork") && noTmux {
 				return errFork
@@ -46,14 +47,27 @@ func createCommand(options *settings) *cobra.Command {
 				}
 			}
 
-			item, id, err := worktree.Create(cmd.Context(), options.root, worktree.CreateOptions{
+			request := worktree.CreateOptions{
 				Directory: options.directory, Name: args[0], Base: base, Fork: thread, NoTmux: noTmux,
-			})
+			}
+
+			var (
+				item worktree.Info
+				id   string
+				err  error
+			)
+
+			if cmd.Flags().Changed("host") {
+				item, id, err = worktree.CreateOnHost(cmd.Context(), host, options.root, request)
+			} else {
+				item, id, err = worktree.Create(cmd.Context(), options.root, request)
+			}
+
 			if err != nil {
 				return fmt.Errorf("create workspace: %w", err)
 			}
 
-			cmd.Printf("Created worktree: %s\nBranch: %s\n", display(item.Path), display(item.Branch))
+			cmd.Printf("Created worktree: %s\nBranch: %s\n", display(item.Location()), display(item.Branch))
 
 			if noTmux || noSwitch {
 				return nil
@@ -63,9 +77,10 @@ func createCommand(options *settings) *cobra.Command {
 		},
 	}
 	flags := cmd.Flags()
+	flags.StringVar(&host, "host", "", "SSH destination (relative -C and --root paths start in the remote home directory)")
 	flags.StringVarP(&options.directory, "directory", "C", options.directory, "source repository or current worktree")
 	flags.StringVar(&base, "base", "", "base ref. If omitted, use HEAD and require a clean source checkout")
-	flags.StringVar(&fork, "fork", "", "Codex thread to fork (current or a thread ID). Omit to open the picker")
+	flags.StringVar(&fork, "fork", "", "Codex thread on the target host (current reads CODEX_THREAD_ID). Omit to open the picker")
 	flags.BoolVar(&noTmux, "no-tmux", false, "create only the Git worktree and branch")
 	flags.BoolVar(&noSwitch, "no-switch", false, "prepare the tmux session without switching or attaching")
 
