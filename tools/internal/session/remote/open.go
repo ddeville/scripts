@@ -83,6 +83,9 @@ type Options struct {
 	Bare   bool
 	Fork   *ForkOptions
 	Resume bool
+	// InitialConnection lets a new workspace adopt a private SSH master
+	// already used to prepare its directory.
+	InitialConnection string
 }
 
 // ForkOptions starts the initial Codex window from a thread on the host.
@@ -149,7 +152,7 @@ func Open(ctx context.Context, host, request string, options Options) (tmux.Sess
 
 	known, candidate := matchingSessions(sessions, host, request, options.Name)
 	for range 2 {
-		id := candidate.Connection
+		id := cmp.Or(candidate.Connection, options.InitialConnection)
 		if id == "" {
 			id = rand.Text()
 		}
