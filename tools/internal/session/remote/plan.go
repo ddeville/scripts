@@ -35,6 +35,7 @@ type remoteSession struct {
 
 type window struct {
 	role, terminal string
+	program        []string
 	pane           tmux.Attachment
 }
 

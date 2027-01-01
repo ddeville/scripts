@@ -59,19 +59,11 @@ func ensureSession(ctx context.Context, item Info, options sessionOptions) (stri
 
 	name := tmux.AvailableName(sessions, sessionName(item))
 
-	command := []string{"codex"}
-
-	switch {
-	case options.Fork != "":
-		command = append(command, "fork", "--cd", item.Path, "--", options.Fork)
-	case options.ForkPicker:
-		command = append(command, "fork", "--all", "--cd", item.Path)
-	default:
-		command = append(command, "resume")
-	}
-
+	command := []string{"codex", "resume"}
 	window := "repo"
+
 	if options.Fork != "" || options.ForkPicker {
+		command = session.CodexFork(item.Path, options.Fork, false)
 		window = "codex"
 	}
 

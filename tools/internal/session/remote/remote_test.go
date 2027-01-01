@@ -2,6 +2,7 @@
 package remote
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestPlanRestoresMovedAndUnattachedSurvivors(t *testing.T) {
 	}
 
 	want := []window{{role: "editor", terminal: moved, pane: p}, {role: "shell", terminal: first}, {role: "shell", terminal: second}}
-	if !slices.Equal(plan.start, want) {
+	if !reflect.DeepEqual(plan.start, want) {
 		t.Fatalf("start = %v, want %v", plan.start, want)
 	}
 }
@@ -41,7 +42,7 @@ func TestMovedPaneDoesNotLeaveTargetUnusable(t *testing.T) {
 	}
 
 	got, err := s.plan(panes, zmx.Inventory{panes["%2"].Terminal: zmx.Attached}, openProject)
-	if err != nil || got.live || got.rebuild || !slices.Equal(got.start, []window{{role: "shell"}}) {
+	if err != nil || got.live || got.rebuild || !reflect.DeepEqual(got.start, []window{{role: "shell"}}) {
 		t.Fatalf("target needs one shell alongside the moved pane, got %+v, %v", got, err)
 	}
 }
@@ -66,7 +67,7 @@ func TestPlanAfterRemoteRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if got.rebuild != (tc.mode != reconnectOnly) || !slices.Equal(got.start, tc.want) || !slices.Equal(got.ended, []tmux.Attachment{p}) {
+		if got.rebuild != (tc.mode != reconnectOnly) || !reflect.DeepEqual(got.start, tc.want) || !slices.Equal(got.ended, []tmux.Attachment{p}) {
 			t.Fatalf("mode=%d plan=%+v", tc.mode, got)
 		}
 	}

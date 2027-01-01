@@ -22,7 +22,7 @@ import (
 )
 
 // AttachPane serves one pane, returning its SSH exit status for the pane-died hook.
-func AttachPane(ctx context.Context, requested, reply string) (int, error) {
+func AttachPane(ctx context.Context, requested, reply string, program ...string) (int, error) {
 	var (
 		ready func(string)
 		conn  net.Conn
@@ -41,7 +41,7 @@ func AttachPane(ctx context.Context, requested, reply string) (int, error) {
 		}
 	}
 
-	status, err := runPane(ctx, requested, ready)
+	status, err := runPane(ctx, requested, program, ready)
 	if err != nil {
 		if conn != nil {
 			_, _ = io.WriteString(conn, err.Error())
@@ -53,7 +53,7 @@ func AttachPane(ctx context.Context, requested, reply string) (int, error) {
 	return status, err
 }
 
-func runPane(ctx context.Context, requested string, ready func(string)) (int, error) {
+func runPane(ctx context.Context, requested string, program []string, ready func(string)) (int, error) {
 	// Keep local setup failures retryable when reattaching an existing terminal.
 	failure := 1
 	if zmx.Role(requested) != "" {
@@ -145,7 +145,7 @@ func runPane(ctx context.Context, requested string, ready func(string)) (int, er
 
 	output := &paneOutput{opened: func() { ready(p.Terminal); timer.Stop() }}
 
-	code, err := master.RunInteractive(sshCtx, zmx.Attach(p.Terminal, dir), output)
+	code, err := master.RunInteractive(sshCtx, zmx.Attach(p.Terminal, dir, program...), output)
 	if code < 0 {
 		return failure, fmt.Errorf("SSH %s: %w", p.Host, err)
 	}

@@ -56,7 +56,7 @@ func command() *cobra.Command {
 			)
 
 			if cmd.Flags().Changed("host") {
-				target, created, err = remote.Open(cmd.Context(), host, args[0], name, bare)
+				target, created, err = remote.Open(cmd.Context(), host, args[0], remote.Options{Name: name, Bare: bare})
 			} else {
 				target, created, err = local.Open(cmd.Context(), args[0], name, bare)
 			}

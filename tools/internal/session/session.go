@@ -27,6 +27,20 @@ type Options struct {
 	ActiveWindow   string
 }
 
+// CodexFork builds a fork command for dir, showing the picker when thread is empty.
+func CodexFork(dir, thread string, approveForMe bool) []string {
+	args := []string{"codex", "fork"}
+	if approveForMe {
+		args = append(args, "--approve-for-me")
+	}
+
+	if thread == "" {
+		return append(args, "--all", "--cd", dir)
+	}
+
+	return append(args, "--cd", dir, "--", thread)
+}
+
 // CheckTools checks the programs required to create a development session.
 func CheckTools() error {
 	if _, err := exec.LookPath("tmux"); err != nil {

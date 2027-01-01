@@ -125,31 +125,26 @@ func Stop(live, dead []string) string {
 	return command(script + "zmx list\nprintf '\\000'")
 }
 
-// Attach starts a new terminal in dir or reattaches when dir is empty.
-func Attach(id, dir string) string {
+// Attach starts a program or shell in dir. An empty dir only reattaches.
+func Attach(id, dir string, program ...string) string {
 	const script = `export ZMX_NO_DETACH_KEY=1
 # Reserve status 255 for lost or refused SSH sessions.
 trap '[ "$?" != 255 ] || exit 1' EXIT
-if [ -z "$3" ]; then
-    zmx get "$2" >/dev/null
+id=$1
+if [ -z "$2" ]; then
+    zmx get "$id" >/dev/null
     # If the terminal exits between get and attach, never relaunch its program.
-    set -- "$2" /bin/sh -c 'exit 1'
+    set -- /bin/sh -c 'exit 1'
 else
     unset CDPATH
-    cd -P -- "$3"
-    case "$1" in
-    editor) set -- "$2" sh -c "exec ${EDITOR:-nvim}" ;;
-    codex) set -- "$2" codex ;;
-    *)
-        if fish=$(command -v fish); then
-            export SHELL="$fish"
-        fi
-        set -- "$2"
-        ;;
-    esac
+    cd -P -- "$2"
+    shift 2
+fi
+if [ "$#" = 0 ] && fish=$(command -v fish); then
+    export SHELL="$fish"
 fi
 printf '\000'
-zmx attach "$@"`
+zmx attach "$id" "$@"`
 
-	return command(script, Role(id), id, dir)
+	return command(script, append([]string{id, dir}, program...)...)
 }
