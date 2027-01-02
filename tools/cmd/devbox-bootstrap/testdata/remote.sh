@@ -66,7 +66,9 @@ export PATH="$root/bin:$PATH"
 # Seed local settings before installation. The dummy key skips onboarding in
 # the isolated container so the real Codex TUI can create a thread.
 ssh fixture 'sh -e' <<'EOF'
-mkdir -p project .config/fish .codex
+git init -q -b master project
+git -C project -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m initial
+mkdir -p .config/fish .codex
 echo 'set -gx LOCAL_SETTING preserved' >.config/fish/config.fish
 echo '{"OPENAI_API_KEY":"sk-offline-fixture"}' >.codex/auth.json # pragma: allowlist secret
 printf '[projects."/home/dev/project"]\ntrust_level = "trusted"\n' >.codex/config.toml
@@ -113,7 +115,9 @@ wait_for() {
     if ((SECONDS >= deadline)); then
       echo "Timed out waiting for $*" >&2
       if [[ -s $root/detail.err ]]; then cat "$root/detail.err" >&2; fi
-      tmux capture-pane -p -t "$pane" >&2
+      for target in r/project:codex r/project:repo r/side:codex r/side:repo; do
+        tmux capture-pane -p -t "$target" >&2 || :
+      done
       tmux-agent-status status >&2
       exit 1
     fi
@@ -121,39 +125,79 @@ wait_for() {
   done
 }
 
+thread_for_pane() {
+  local id
+  id=$(tmux list-panes -t "$1" -F '#{pane_id}' 2>/dev/null) || return 1
+  tmux-agent-status status | jq -er --arg pane "$id" '
+    .agents[] | select(.host == "fixture" and .tmux_panes == [$pane]) | .id'
+}
+has_prompt() {
+  tmux-agent-status status --detail "$1" 2>"$root/detail.err" |
+    jq -e --arg id "$1" --arg cwd "$2" --arg prompt "$prompt" '
+      .id == $id and .cwd == $cwd and .initial_prompt == $prompt' >/dev/null
+}
+
 echo "Discovering a real Codex thread"
 tmux -f /dev/null new-session -ds control
 tmux-session --no-switch --host fixture project
-pane=$(tmux list-panes -a -F '#{pane_id} #{@tm_terminal}' | awk '/\.codex-/ {print $1}')
-[[ -n $pane ]]
+pane=$(tmux display-message -p -t r/project:codex '#{pane_id}')
+repo=$(tmux display-message -p -t r/project:repo '#{pane_id}')
 ready() { [[ $(tmux display-message -p -t "$pane" '#{pane_title}') == *project* ]]; }
 wait_for ready
 prompt="Offline devbox test"
 tmux send-keys -t "$pane" -l "$prompt"
 tmux send-keys -t "$pane" Enter
-thread_for_pane() {
-  tmux-agent-status status | jq -er --arg pane "$pane" '
-    .agents[] | select(.host == "fixture" and .tmux_panes == [$pane]) | .id'
-}
-thread=$(wait_for thread_for_pane)
+thread=$(wait_for thread_for_pane "$pane")
+wait_for has_prompt "$thread" /home/dev/project
 
-echo "Reconnecting to $thread after losing SSH"
-pid=$(tmux display-message -p -t "$pane" '#{pane_pid}')
-sockets=("$XDG_CACHE_HOME"/tmux-session/ssh-*)
-master=$(ssh -S "${sockets[0]}" -O check fixture 2>&1)
-ssh -S "${sockets[0]}" -O exit fixture
+echo "Forking $thread into a worktree from the devbox shell"
+tmux send-keys -t "$repo" "wt create --no-switch --base master --fork=${thread#fixture#} side" Enter
+fork=$(wait_for thread_for_pane r/side:codex)
+[[ $fork != "$thread" ]]
+wait_for has_prompt "$fork" /home/dev/src/worktrees/project/side
+side=$(tmux display-message -p -t r/side '#{session_id}')
 
-# Require the same wrapper, a live remote attachment and a fresh read of
-# the original conversation through the reconnected app-server proxy.
+echo "Reconnecting both workspaces after losing SSH"
+wrappers() { tmux list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead} #{@tm_reconnecting}' | sort; }
+original=$(wrappers)
+declare -A masters
+for socket in "$XDG_CACHE_HOME"/tmux-session/ssh-*; do
+  [[ -S $socket ]] || continue
+  masters[$socket]=$(ssh -S "$socket" -O check fixture 2>&1)
+  ssh -S "$socket" -O exit fixture
+done
+[[ ${#masters[@]} == 2 ]]
+
+# Wait for both shells to reattach before sending input. Either master
+# can serve a fresh read of the conversation through the app-server proxy.
 reconnected() {
-  local state current
-  current=$(ssh -S "${sockets[0]}" -O check fixture 2>&1) && [[ $current != "$master" ]] || return 1
-  state=$(tmux display-message -p -t "$pane" '#{pane_dead}/#{pane_pid}/#{@tm_reconnecting}')
-  [[ $state == "0/$pid/" && $(thread_for_pane) == "$thread" ]] &&
-    tmux-agent-status status --detail "$thread" 2>"$root/detail.err" |
-    jq -e --arg id "$thread" --arg prompt "$prompt" '.id == $id and .initial_prompt == $prompt' >/dev/null
+  local socket current
+  for socket in "${!masters[@]}"; do
+    current=$(ssh -S "$socket" -O check fixture 2>&1) && [[ $current != "${masters[$socket]}" ]] || return 1
+  done
+  [[ $(wrappers) == "$original" ]] &&
+    [[ $(thread_for_pane "$pane") == "$thread" ]] &&
+    [[ $(thread_for_pane r/side:codex) == "$fork" ]] &&
+    has_prompt "$thread" /home/dev/project
 }
 wait_for reconnected
+
+echo "Opening the same worktree through the reconnected shell"
+mkfifo "$root/input"
+exec 7<>"$root/input"
+tmux -C attach-session -t "$repo" <&7 >"$root/client.log" &
+viewing() { [[ $(tmux list-clients -F '#{pane_id}') == "$repo" ]]; }
+wait_for viewing
+tmux send-keys -t "$repo" 'wt open side' Enter
+switched() { [[ $(tmux list-clients -F '#{session_id}') == "$side" ]]; }
+wait_for switched
+
+echo "Removing the worktree from its own shell"
+tmux send-keys -t r/side:repo 'wt remove --yes' Enter
+closed() { ! tmux has-session -t "$side" 2>/dev/null; }
+wait_for closed
+[[ $(ssh fixture 'test ! -e src/worktrees/project/side && git -C project branch --format="%(refname:short)"') == master ]]
+wait_for has_prompt "$thread" /home/dev/project
 trap - EXIT
 cleanup
 echo "Devbox integration passed"
