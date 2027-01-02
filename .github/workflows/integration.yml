@@ -1,0 +1,44 @@
+---
+name: Devbox integration
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/integration.yml
+      - tools/**
+      - bin/common/**
+      - bin/linux/**
+      - config/common/**
+      - config/linux/**
+  schedule:
+    - cron: "23 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  devbox:
+    name: Remote devbox
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/go.mod
+          cache-dependency-path: tools/go.sum
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends stow
+          go -C tools mod download
+          ln -s "$GITHUB_WORKSPACE" "$HOME/scripts"
+          go -C tools run ./cmd/devbox-bootstrap install tmux
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Test the remote devbox in Docker
+        run: tools/cmd/devbox-bootstrap/testdata/remote.sh
