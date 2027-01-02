@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package bridge.v1;
+
+option go_package = "github.com/ddeville/scripts/tools/internal/session/bridge";
+
+service Bridge {
+  rpc Ping(PingRequest) returns (PingResponse);
+}
+
+message PingRequest {}
+message PingResponse {}
