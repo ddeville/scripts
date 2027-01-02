@@ -28,8 +28,7 @@ func (m *management) startPanes(ctx context.Context, target *tmux.Session, windo
 
 	ids := make([]string, 0, len(windows))
 	for i, win := range windows {
-		reply := filepath.Join(filepath.Dir(m.master.Socket), "open-"+rand.Text()[:16])
-		if err = win.start(ctx, target, helper, reply); err != nil {
+		if err = m.startWindow(ctx, target, &win, helper); err != nil {
 			var skipped []string
 			for _, pending := range windows[i:] {
 				skipped = append(skipped, cmp.Or(pending.pane.ID, pending.role))
@@ -61,9 +60,11 @@ func (m *management) startPanes(ctx context.Context, target *tmux.Session, windo
 
 // tmux returns as soon as it forks the helper. Read its one-time startup
 // result before proceeding or releasing the management session.
-func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply string) error {
+func (m *management) startWindow(ctx context.Context, target *tmux.Session, w *window, helper string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+
+	reply := filepath.Join(filepath.Dir(m.master.Socket), "open-"+rand.Text()[:16])
 
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: reply})
 	if err != nil {
@@ -102,6 +103,10 @@ func (w *window) start(ctx context.Context, target *tmux.Session, helper, reply 
 
 	stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
+
+	if err := m.startup.send(conn); err != nil {
+		return err
+	}
 
 	result, err := io.ReadAll(io.LimitReader(conn, 16<<10))
 	if err != nil {

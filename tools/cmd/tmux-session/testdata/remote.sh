@@ -16,7 +16,8 @@ sshd=$(command -v sshd)
 zmx=$(command -v zmx)
 root=$(mktemp -d /tmp/tm-test.XXXXXXXX)
 go build -o "$root/fork" ./cmd/tmux-session/testdata/fork.go
-unset TMUX TMUX_PANE TMUX_SSH_AUTH_SOCK SSH_AUTH_SOCK SSH_CONNECTION TM_REMOTE_WORKSPACE ZMX_SESSION ZMX_SESSION_PREFIX
+go build -o "$root/bridge-ping" ./cmd/tmux-session/testdata/bridge.go
+unset TMUX TMUX_PANE TMUX_SSH_AUTH_SOCK SSH_AUTH_SOCK SSH_CONNECTION TM_REMOTE_WORKSPACE TM_BRIDGE_SOCKET ZMX_SESSION ZMX_SESSION_PREFIX
 export HOME="$root/client" TMUX_TMPDIR="$root/client" SHELL=/bin/sh TERM=xterm-256color
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" ZMX_DIR="$root/zmx"
 mkdir -p "$HOME" "$root/bin" "$root/server/.local" "$root/server/project" "$root/server/other"
@@ -61,7 +62,7 @@ StrictModes no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitUserRC no
-DisableForwarding yes
+AllowStreamLocalForwarding ${4:-remote}
 MaxSessions ${2:-4}
 SetEnv HOME=$root/server XDG_CONFIG_HOME=$root/server/.config PATH=/usr/bin:/bin ZMX_DIR=$root/${3:-zmx} EDITOR=editor
 EOF
@@ -126,6 +127,13 @@ same_panes() { [[ $(panes) == "$original" ]]; }
 signed_out() { grep -q "^$repo .* sign-in$" <<<"$(panes)"; }
 ended() { [[ $(panes | grep -c 'Remote terminal ended$') == 3 ]]; }
 disconnect() { ssh -S "$socket" -O exit fixture; }
+ping_bridge() {
+  tmux send-keys -t "$1" "$root/bridge-ping > $root/$2" Enter
+  wait_for test -s "$root/$2"
+}
+bridge_sockets() {
+  find "$root/server/.cache/tm-bridge" -type s | sort
+}
 request_close() {
   local pid
   pid=$(tmux display-message -p -t "$1" '#{pane_pid}')
@@ -142,6 +150,10 @@ original=$(panes)
 wrappers() { tmux list-panes -a -F '#{pane_id} #{pane_pid}' | sort; }
 original_wrappers=$(wrappers)
 [[ $(wc -l <<<"$original") == 3 ]]
+repo=$(panes | awk '/\.repo-/ {print $1}')
+ping_bridge "$repo" initial
+initial_sockets=$(bridge_sockets)
+[[ $(wc -l <<<"$initial_sockets") == 3 ]]
 
 # A path with a different spelling must resolve to this same workspace.
 ln -s project "$root/server/project's alias"
@@ -161,6 +173,10 @@ mv "$root/offline" "$root/online"
 reconnected() { same_panes && [[ $("$zmx" list | grep -c 'clients=1') == 3 ]]; }
 wait_for reconnected
 [[ $(wrappers) == "$original_wrappers" ]]
+ping_bridge "$repo" reattached
+cmp "$root/initial" "$root/reattached"
+# Neither the refused split nor the lost master should leak a socket.
+[[ $(bridge_sockets) == "$initial_sockets" ]]
 tmux send-keys -t "$codex" online Enter
 wait_for grep -q '^online$' "$root/server/codex-input"
 [[ $(cat "$root/server/codex-input") == online ]]
@@ -281,11 +297,14 @@ configure host 1 empty
 expect_failure 'MaxSessions' open --bare -n scratch project
 
 # With two slots a shell fits, and reopening reuses that terminal.
-configure host 2 empty
+configure host 2 empty no
 open --bare -n scratch project
 scratch() { tmux list-panes -s -t r/scratch -F '#{@tm_terminal}'; }
 terminal=$(scratch)
 [[ $terminal == *.shell-* ]]
+tmux send-keys -t r/scratch "env > $root/scratch-env" Enter
+wait_for test -s "$root/scratch-env"
+if grep -q '^TM_BRIDGE_SOCKET=' "$root/scratch-env"; then exit 1; fi
 open -n scratch project
 [[ $(scratch) == "$terminal" && $(tmux list-windows -t r/scratch -F '#{window_name}') == shell ]]
 

@@ -81,23 +81,29 @@ func AttachPane(ctx context.Context, requested, reply string, program ...string)
 }
 
 func (p pane) run(ctx context.Context, program []string, conn net.Conn) error {
-	var ready func()
+	var startup paneStartup
+
 	if conn != nil {
-		ready = func() {
+		if err := startup.receive(conn); err != nil {
+			_ = conn.Close()
+			return err
+		}
+
+		startup.ready = func() {
 			_, _ = io.WriteString(conn, "+"+p.target.Terminal)
 			_ = conn.Close()
 			conn = nil
 		}
 	}
 
-	err := p.start(ctx, program, ready)
+	err := p.start(ctx, program, startup)
 	if conn != nil {
 		if err != nil {
 			_, _ = io.WriteString(conn, err.Error())
 		}
 
 		_ = conn.Close()
-	} else if ready == nil && err != nil && !errors.Is(err, errDisconnected) {
+	} else if startup.ready == nil && err != nil && !errors.Is(err, errDisconnected) {
 		_ = tmux.Notify(ctx, "tm: "+tui.CleanLine(err.Error()))
 	}
 
@@ -158,8 +164,8 @@ func currentPane(ctx context.Context, requested string) (pane, error) {
 	return pane{target: p, master: master, dir: dir, project: project}, nil
 }
 
-func (p pane) start(ctx context.Context, program []string, ready func()) error {
-	if ready == nil {
+func (p pane) start(ctx context.Context, program []string, startup paneStartup) error {
+	if startup.ready == nil {
 		// A split or a manual respawn owns its own management slot.
 		m, err := p.inspect(ctx, p.target.Agent)
 		if err != nil {
@@ -167,7 +173,8 @@ func (p pane) start(ctx context.Context, program []string, ready func()) error {
 		}
 		defer m.close()
 
-		ready = func() {
+		startup = m.startup
+		startup.ready = func() {
 			if _, err := m.verify(ctx, []string{p.target.Terminal}); err != nil {
 				_ = tmux.Notify(ctx, "tm: "+tui.CleanLine(err.Error()))
 			}
@@ -181,7 +188,7 @@ func (p pane) start(ctx context.Context, program []string, ready func()) error {
 		return fmt.Errorf("record remote pane: %w", err)
 	}
 
-	err := p.attach(ctx, zmx.Attach(p.target.Terminal, p.dir, program...), ready)
+	err := p.attach(ctx, zmx.Attach(p.target.Terminal, p.dir, program...), startup)
 	if errors.Is(err, sshmux.ErrChannelRefused) && p.project != "" {
 		_ = p.target.CloseOnExit(ctx)
 	}
@@ -209,14 +216,17 @@ func (p pane) inspect(ctx context.Context, agent string) (*management, error) {
 
 var errDisconnected = errors.New("SSH disconnected")
 
-func (p pane) attach(ctx context.Context, command string, ready func()) error {
+func (p pane) attach(ctx context.Context, command string, startup paneStartup) error {
 	sshCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	timer := time.AfterFunc(15*time.Second, cancel)
 	defer timer.Stop()
 
-	output := &paneOutput{opened: func() { timer.Stop(); ready() }}
+	output := &paneOutput{opened: func() { timer.Stop(); startup.ready() }}
+
+	command, closeBridge := startup.forwardBridge(sshCtx, p, command)
+	defer closeBridge()
 
 	code, err := p.master.RunInteractive(sshCtx, command, output)
 	switch {

@@ -20,6 +20,7 @@ type management struct {
 	cancel    context.CancelFunc
 	channel   *sshmux.Control
 	dir       string
+	startup   paneStartup
 	inventory zmx.Inventory
 }
 
@@ -65,7 +66,7 @@ func (m *management) open(ctx context.Context, agent, command string) error {
 }
 
 func (m *management) inspect(ctx context.Context, agent, request string) error {
-	if err := m.open(ctx, agent, zmx.Inspect(request)); err != nil {
+	if err := m.openWithBridge(ctx, agent, zmx.Inspect(request)); err != nil {
 		return err
 	}
 
