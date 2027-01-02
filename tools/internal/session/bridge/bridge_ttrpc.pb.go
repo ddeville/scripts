@@ -10,6 +10,7 @@ import (
 type BridgeService interface {
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	OpenWorkspace(context.Context, *OpenWorkspaceRequest) (*OpenWorkspaceResponse, error)
+	LookupWorkspace(context.Context, *LookupWorkspaceRequest) (*LookupWorkspaceResponse, error)
 }
 
 func RegisterBridgeService(srv *ttrpc.Server, svc BridgeService) {
@@ -28,6 +29,13 @@ func RegisterBridgeService(srv *ttrpc.Server, svc BridgeService) {
 					return nil, err
 				}
 				return svc.OpenWorkspace(ctx, &req)
+			},
+			"LookupWorkspace": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req LookupWorkspaceRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.LookupWorkspace(ctx, &req)
 			},
 		},
 	})
@@ -54,6 +62,14 @@ func (c *bridgeClient) Ping(ctx context.Context, req *PingRequest) (*PingRespons
 func (c *bridgeClient) OpenWorkspace(ctx context.Context, req *OpenWorkspaceRequest) (*OpenWorkspaceResponse, error) {
 	var resp OpenWorkspaceResponse
 	if err := c.client.Call(ctx, "bridge.v1.Bridge", "OpenWorkspace", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *bridgeClient) LookupWorkspace(ctx context.Context, req *LookupWorkspaceRequest) (*LookupWorkspaceResponse, error) {
+	var resp LookupWorkspaceResponse
+	if err := c.client.Call(ctx, "bridge.v1.Bridge", "LookupWorkspace", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

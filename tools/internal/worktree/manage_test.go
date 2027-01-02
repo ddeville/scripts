@@ -10,6 +10,7 @@ import (
 
 	"github.com/ddeville/scripts/tools/internal/git"
 	"github.com/ddeville/scripts/tools/internal/git/testgit"
+	"github.com/ddeville/scripts/tools/internal/session/bridge"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/worktree"
 )
@@ -226,6 +227,7 @@ func worktreeFixture(t *testing.T, detached bool) (string, string) {
 	t.Helper()
 
 	testgit.Isolate(t)
+	t.Setenv(bridge.SocketEnv, "")
 	t.Setenv("GIT_AUTHOR_NAME", "Worktree test")
 	t.Setenv("GIT_AUTHOR_EMAIL", "worktree@example.invalid")
 	t.Setenv("GIT_COMMITTER_NAME", "Worktree test")

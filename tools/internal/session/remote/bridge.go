@@ -116,6 +116,31 @@ func (paneBridge) Ping(context.Context, *bridge.PingRequest) (*bridge.PingRespon
 	return &bridge.PingResponse{}, nil
 }
 
+func (b paneBridge) LookupWorkspace(ctx context.Context, req *bridge.LookupWorkspaceRequest) (*bridge.LookupWorkspaceResponse, error) {
+	dir := req.GetPath()
+	if !path.IsAbs(dir) {
+		return nil, fmt.Errorf("%w: expected an absolute workspace path", os.ErrInvalid)
+	}
+
+	sessions, err := tmux.ListSessions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list workspace sessions: %w", err)
+	}
+
+	// The default workspace's terminals can outlive its tmux session.
+	base := Workspace{Host: b.source.Host, Path: dir, Name: path.Base(dir)}
+	prefixes := []string{base.prefix()}
+
+	for _, session := range sessions {
+		w := ParseWorkspace(session.Remote)
+		if w.Host == base.Host && w.Path == dir && w.Name != base.Name {
+			prefixes = append(prefixes, w.prefix())
+		}
+	}
+
+	return &bridge.LookupWorkspaceResponse{TerminalPrefixes: prefixes}, nil
+}
+
 func (b paneBridge) OpenWorkspace(ctx context.Context, req *bridge.OpenWorkspaceRequest) (*bridge.OpenWorkspaceResponse, error) {
 	if !path.IsAbs(req.GetPath()) {
 		return nil, fmt.Errorf("%w: expected an absolute workspace path", os.ErrInvalid)

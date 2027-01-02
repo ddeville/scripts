@@ -298,6 +298,7 @@ grep -q '^Reusing tmux session: r/other-2$' "$root/result"
 git init -q -b master "$root/server/project"
 GIT_CONFIG_GLOBAL=/dev/null git -C "$root/server/project" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m initial
 wt="$root/worktree --root $root/trees"
+before_side=$(ZMX_DIR="$root/empty" "$zmx" list --short | sort)
 tmux send-keys -t "$repo" "env CODEX_THREAD_ID=$thread $wt create --json --fork=current side >$root/created" Enter
 wait_for test -s "$root/created"
 side=$(tmux display-message -p -t r/side '#{session_id}')
@@ -313,6 +314,20 @@ wait_for viewing "$repo"
 tmux send-keys -t "$repo" "$wt open side" Enter
 switched() { [[ $(tmux list-clients -F '#{session_id}') == "$side" ]]; }
 wait_for switched
+
+# Removing the current checkout must close its other terminals first, even
+# after a pane moves into an unrelated session or loses its tmux client.
+tmux join-pane -d -s r/side:editor -t "$repo"
+tmux kill-pane -t r/side:codex
+tmux send-keys -t r/side:repo "$wt remove --yes" Enter
+side_closed() {
+  ! tmux has-session -t "$side" 2>/dev/null &&
+    [[ $(ZMX_DIR="$root/empty" "$zmx" list --short | sort) == "$before_side" ]]
+}
+wait_for side_closed
+[[ ! -e $root/trees/project/side ]]
+[[ -z $(git -C "$root/server/project" branch --list damien/cw/side) ]]
+ping_bridge "$repo" after_removal
 
 # The new workspace must keep its management channel open during pane startup.
 configure host 1 empty

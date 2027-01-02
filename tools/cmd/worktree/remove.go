@@ -58,6 +58,10 @@ func removeCommand(options *settings) *cobra.Command {
 				cmd.Printf("Close tmux session: %s\n", display(session.Name))
 			}
 
+			if len(plan.Terminals) != 0 {
+				cmd.Printf("Close remote terminals: %s\n", strings.Join(plan.Terminals.Roles(), ", "))
+			}
+
 			if dryRun {
 				return nil
 			}
