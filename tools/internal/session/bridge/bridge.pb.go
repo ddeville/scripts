@@ -199,6 +199,95 @@ func (x *OpenWorkspaceResponse) GetSessionId() string {
 	return ""
 }
 
+type LookupWorkspaceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupWorkspaceRequest) Reset() {
+	*x = LookupWorkspaceRequest{}
+	mi := &file_bridge_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupWorkspaceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupWorkspaceRequest) ProtoMessage() {}
+
+func (x *LookupWorkspaceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupWorkspaceRequest.ProtoReflect.Descriptor instead.
+func (*LookupWorkspaceRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *LookupWorkspaceRequest) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+type LookupWorkspaceResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The default workspace and any named workspaces open for this path.
+	TerminalPrefixes []string `protobuf:"bytes,1,rep,name=terminal_prefixes,json=terminalPrefixes,proto3" json:"terminal_prefixes,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *LookupWorkspaceResponse) Reset() {
+	*x = LookupWorkspaceResponse{}
+	mi := &file_bridge_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupWorkspaceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupWorkspaceResponse) ProtoMessage() {}
+
+func (x *LookupWorkspaceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupWorkspaceResponse.ProtoReflect.Descriptor instead.
+func (*LookupWorkspaceResponse) Descriptor() ([]byte, []int) {
+	return file_bridge_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *LookupWorkspaceResponse) GetTerminalPrefixes() []string {
+	if x != nil {
+		return x.TerminalPrefixes
+	}
+	return nil
+}
+
 var File_bridge_proto protoreflect.FileDescriptor
 
 const file_bridge_proto_rawDesc = "" +
@@ -213,10 +302,15 @@ const file_bridge_proto_rawDesc = "" +
 	"\x0f_fork_thread_id\"6\n" +
 	"\x15OpenWorkspaceResponse\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId2\x95\x01\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\",\n" +
+	"\x16LookupWorkspaceRequest\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\"F\n" +
+	"\x17LookupWorkspaceResponse\x12+\n" +
+	"\x11terminal_prefixes\x18\x01 \x03(\tR\x10terminalPrefixes2\xef\x01\n" +
 	"\x06Bridge\x127\n" +
 	"\x04Ping\x12\x16.bridge.v1.PingRequest\x1a\x17.bridge.v1.PingResponse\x12R\n" +
-	"\rOpenWorkspace\x12\x1f.bridge.v1.OpenWorkspaceRequest\x1a .bridge.v1.OpenWorkspaceResponseB;Z9github.com/ddeville/scripts/tools/internal/session/bridgeb\x06proto3"
+	"\rOpenWorkspace\x12\x1f.bridge.v1.OpenWorkspaceRequest\x1a .bridge.v1.OpenWorkspaceResponse\x12X\n" +
+	"\x0fLookupWorkspace\x12!.bridge.v1.LookupWorkspaceRequest\x1a\".bridge.v1.LookupWorkspaceResponseB;Z9github.com/ddeville/scripts/tools/internal/session/bridgeb\x06proto3"
 
 var (
 	file_bridge_proto_rawDescOnce sync.Once
@@ -230,20 +324,24 @@ func file_bridge_proto_rawDescGZIP() []byte {
 	return file_bridge_proto_rawDescData
 }
 
-var file_bridge_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_bridge_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_bridge_proto_goTypes = []any{
-	(*PingRequest)(nil),           // 0: bridge.v1.PingRequest
-	(*PingResponse)(nil),          // 1: bridge.v1.PingResponse
-	(*OpenWorkspaceRequest)(nil),  // 2: bridge.v1.OpenWorkspaceRequest
-	(*OpenWorkspaceResponse)(nil), // 3: bridge.v1.OpenWorkspaceResponse
+	(*PingRequest)(nil),             // 0: bridge.v1.PingRequest
+	(*PingResponse)(nil),            // 1: bridge.v1.PingResponse
+	(*OpenWorkspaceRequest)(nil),    // 2: bridge.v1.OpenWorkspaceRequest
+	(*OpenWorkspaceResponse)(nil),   // 3: bridge.v1.OpenWorkspaceResponse
+	(*LookupWorkspaceRequest)(nil),  // 4: bridge.v1.LookupWorkspaceRequest
+	(*LookupWorkspaceResponse)(nil), // 5: bridge.v1.LookupWorkspaceResponse
 }
 var file_bridge_proto_depIdxs = []int32{
 	0, // 0: bridge.v1.Bridge.Ping:input_type -> bridge.v1.PingRequest
 	2, // 1: bridge.v1.Bridge.OpenWorkspace:input_type -> bridge.v1.OpenWorkspaceRequest
-	1, // 2: bridge.v1.Bridge.Ping:output_type -> bridge.v1.PingResponse
-	3, // 3: bridge.v1.Bridge.OpenWorkspace:output_type -> bridge.v1.OpenWorkspaceResponse
-	2, // [2:4] is the sub-list for method output_type
-	0, // [0:2] is the sub-list for method input_type
+	4, // 2: bridge.v1.Bridge.LookupWorkspace:input_type -> bridge.v1.LookupWorkspaceRequest
+	1, // 3: bridge.v1.Bridge.Ping:output_type -> bridge.v1.PingResponse
+	3, // 4: bridge.v1.Bridge.OpenWorkspace:output_type -> bridge.v1.OpenWorkspaceResponse
+	5, // 5: bridge.v1.Bridge.LookupWorkspace:output_type -> bridge.v1.LookupWorkspaceResponse
+	3, // [3:6] is the sub-list for method output_type
+	0, // [0:3] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name
@@ -261,7 +359,7 @@ func file_bridge_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bridge_proto_rawDesc), len(file_bridge_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

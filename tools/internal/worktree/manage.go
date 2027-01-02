@@ -9,7 +9,9 @@ import (
 	"slices"
 
 	"github.com/ddeville/scripts/tools/internal/git"
+	"github.com/ddeville/scripts/tools/internal/session/bridge"
 	"github.com/ddeville/scripts/tools/internal/tmux"
+	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
 var (
@@ -158,6 +160,7 @@ type Removal struct {
 	Branch     string
 	KeptBranch string
 	Sessions   []tmux.Session
+	Terminals  zmx.Terminals
 	MainPath   string
 
 	branchBase  string
@@ -226,6 +229,11 @@ func PlanRemovalWithBranchOptions(ctx context.Context, item Info, keepBranch, fo
 		}
 	}
 
+	if bridge.Configured() {
+		plan.Terminals, err = workspaceTerminals(ctx, item.Path)
+		return plan, err
+	}
+
 	sessions, err := tmux.ListSessions(ctx)
 	if err != nil {
 		return Removal{}, fmt.Errorf("list sessions: %w", err)
@@ -247,8 +255,9 @@ func Remove(ctx context.Context, plan Removal) error {
 		return err
 	}
 
-	if current.Worktree.Branch != plan.Worktree.Branch || current.Branch != plan.Branch || !slices.Equal(current.Sessions, plan.Sessions) {
-		return fmt.Errorf("%w: worktree branch or tmux sessions changed; run remove again", os.ErrInvalid)
+	if current.Worktree.Branch != plan.Worktree.Branch || current.Branch != plan.Branch ||
+		!slices.Equal(current.Sessions, plan.Sessions) || !slices.Equal(current.Terminals, plan.Terminals) {
+		return fmt.Errorf("%w: worktree branch or sessions changed; run remove again", os.ErrInvalid)
 	}
 
 	if err := git.RemoveWorktree(ctx, current.MainPath, current.Worktree.Path); err != nil {
@@ -269,5 +278,14 @@ func Remove(ctx context.Context, plan Removal) error {
 		}
 	}
 
-	return errors.Join(cleanupErrors...)
+	// Stopping the caller's terminal would hide any earlier cleanup error.
+	if len(cleanupErrors) != 0 {
+		return errors.Join(cleanupErrors...)
+	}
+
+	if err := current.Terminals.Close(ctx); err != nil {
+		return fmt.Errorf("worktree removed but failed to close remote terminals: %w", err)
+	}
+
+	return nil
 }
