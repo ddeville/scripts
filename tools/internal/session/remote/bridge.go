@@ -117,7 +117,16 @@ func (paneBridge) Ping(context.Context, *bridge.PingRequest) (*bridge.PingRespon
 }
 
 func (b paneBridge) LookupWorkspace(ctx context.Context, req *bridge.LookupWorkspaceRequest) (*bridge.LookupWorkspaceResponse, error) {
-	dir := req.GetPath()
+	prefixes, err := TerminalPrefixes(ctx, b.source.Host, req.GetPath())
+	if err != nil {
+		return nil, err
+	}
+
+	return &bridge.LookupWorkspaceResponse{TerminalPrefixes: prefixes}, nil
+}
+
+// TerminalPrefixes finds the default and named workspaces for a remote checkout.
+func TerminalPrefixes(ctx context.Context, host, dir string) ([]string, error) {
 	if !path.IsAbs(dir) {
 		return nil, fmt.Errorf("%w: expected an absolute workspace path", os.ErrInvalid)
 	}
@@ -128,7 +137,7 @@ func (b paneBridge) LookupWorkspace(ctx context.Context, req *bridge.LookupWorks
 	}
 
 	// The default workspace's terminals can outlive its tmux session.
-	base := Workspace{Host: b.source.Host, Path: dir, Name: path.Base(dir)}
+	base := Workspace{Host: host, Path: dir, Name: path.Base(dir)}
 	prefixes := []string{base.prefix()}
 
 	for _, session := range sessions {
@@ -138,7 +147,7 @@ func (b paneBridge) LookupWorkspace(ctx context.Context, req *bridge.LookupWorks
 		}
 	}
 
-	return &bridge.LookupWorkspaceResponse{TerminalPrefixes: prefixes}, nil
+	return prefixes, nil
 }
 
 func (b paneBridge) OpenWorkspace(ctx context.Context, req *bridge.OpenWorkspaceRequest) (*bridge.OpenWorkspaceResponse, error) {

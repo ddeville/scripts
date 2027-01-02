@@ -92,21 +92,31 @@ func (m *Model) createView(width, rows int) string {
 
 func (m *Model) removalContent(width int) string {
 	form := m.remove
-	lines := []string{tui.Title.Render(tui.CleanLine(form.item.Repo + " / " + form.item.Name)), tui.Muted.Render(ansi.Wrap(tui.ShortPath(form.item.Path), width, "")), ""}
+	lines := []string{tui.Title.Render(tui.CleanLine(form.item.Repo + " / " + form.item.Name)), tui.Muted.Render(ansi.Wrap(tui.ShortPath(form.item.Location()), width, "")), ""}
 
-	branch := "Delete branch: " + form.item.Branch
-	if form.keepBranch {
-		branch = "Keep branch: " + form.item.Branch
+	name := form.item.Branch
+	if !form.checking && form.err == nil {
+		name = form.plan.Worktree.Branch
 	}
 
-	if strings.HasPrefix(form.item.Branch, "detached ") {
+	branch := "Delete branch: " + name
+	if form.keepBranch {
+		branch = "Keep branch: " + name
+	}
+
+	if strings.HasPrefix(name, "detached ") {
 		branch = "Detached HEAD; no branch to delete."
 	}
 
 	lines = append(lines, tui.CleanLine(branch), "")
 
 	if !form.checking && form.err == nil {
-		if len(form.plan.Sessions) == 0 {
+		switch {
+		case len(form.plan.Terminals) != 0:
+			lines = append(lines, "Close remote terminals: "+strings.Join(form.plan.Terminals.Roles(), ", "))
+		case form.item.Host != "":
+			lines = append(lines, tui.Muted.Render("No remote terminals to close."))
+		case len(form.plan.Sessions) == 0:
 			lines = append(lines, tui.Muted.Render("No tmux sessions to close."))
 		}
 
@@ -174,6 +184,11 @@ func (m *Model) Form() (FormView, bool) {
 	} else if m.remove != nil {
 		summary = "Review the checkout, branch, and tmux sessions below."
 		toolbar = "Remove worktree"
+
+		if m.remove.item.Host != "" {
+			summary = "Review the checkout, branch, and remote terminals below."
+			toolbar += " on " + tui.CleanLine(m.remove.item.Host)
+		}
 
 		footer = "y remove · Esc cancel · k keep branch · ↑/↓ scroll"
 		if m.remove.keepBranch {

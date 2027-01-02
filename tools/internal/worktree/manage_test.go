@@ -15,13 +15,8 @@ import (
 	"github.com/ddeville/scripts/tools/internal/worktree"
 )
 
-func TestRemoteCreateFromDirtyWorktree(t *testing.T) {
-	main, source := worktreeFixture(t, false)
-	testgit.Run(t, source, "commit", "--allow-empty", "-m", "Topic only")
-
-	if err := os.WriteFile(filepath.Join(source, "draft"), []byte("in progress"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+func remoteCLI(t *testing.T) sshmux.Master {
+	t.Helper()
 
 	// Run the actual remote command against Git, with a separate checkout root.
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -42,11 +37,29 @@ exec sh -c "$1"
 		t.Fatal(err)
 	}
 
+	// No running terminals in this checkout. Never call the user's zmx.
+	const zmx = "#!/bin/sh\n[ \"$1\" = list ]\n"
+	if err := os.WriteFile(filepath.Join(dir, ".local/bin/zmx"), []byte(zmx), 0o700); err != nil { // #nosec G306 -- Private executable test fixture.
+		t.Fatal(err)
+	}
+
 	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GIT_SRC_WORKTREE_DIR", "~/devbox trees")
 
-	master := sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
+	return sshmux.Master{Host: "devbox", Socket: filepath.Join(dir, "master")}
+}
+
+func TestRemoteCreateFromDirtyWorktree(t *testing.T) {
+	main, source := worktreeFixture(t, false)
+	testgit.Run(t, source, "commit", "--allow-empty", "-m", "Topic only")
+
+	if err := os.WriteFile(filepath.Join(source, "draft"), []byte("in progress"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	master := remoteCLI(t)
 	options := worktree.CreateOptions{Directory: source, Name: "side", Base: "main", NoTmux: true}
 
 	item, _, err := worktree.CreateRemote(t.Context(), master, options)
@@ -54,7 +67,7 @@ exec sh -c "$1"
 		t.Fatal(err)
 	}
 
-	if item.Path != filepath.Join(dir, "devbox trees", filepath.Base(main), "side") {
+	if item.Path != filepath.Join(os.Getenv("HOME"), "devbox trees", filepath.Base(main), "side") {
 		t.Fatalf("checkout grouped under the wrong repository: %s", item.Path)
 	}
 
@@ -85,6 +98,46 @@ exec sh -c "$1"
 	if len(items) != 1 || items[0].Location() != "devbox:"+item.Path || items[0].Branch != item.Branch ||
 		items[0].Note != note || items[0].Status != "dirty" || items[0].Changes != "?? untracked" {
 		t.Fatalf("unexpected remote checkout: %+v", items)
+	}
+}
+
+func TestRemoteRemovalRequiresFreshApproval(t *testing.T) {
+	main, path := worktreeFixture(t, false)
+	master := remoteCLI(t)
+	item := worktree.Info{Host: master.Host, Path: path}
+
+	testgit.Run(t, path, "commit", "--allow-empty", "-m", "Unmerged work")
+
+	if _, err := worktree.PlanRemoteRemoval(t.Context(), master, item, false); !errors.Is(err, git.ErrNotMerged) {
+		t.Fatalf("picker must offer to keep the branch: %v", err)
+	}
+
+	keep := func() worktree.Removal {
+		t.Helper()
+
+		plan, err := worktree.PlanRemoteRemoval(t.Context(), master, item, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return plan
+	}
+
+	preview := keep()
+
+	testgit.Run(t, path, "commit", "--allow-empty", "-m", "New work during confirmation")
+	head := testgit.Run(t, path, "rev-parse", "HEAD")
+
+	if err := worktree.Remove(t.Context(), preview); err == nil {
+		t.Fatal("the devbox accepted approval for an earlier HEAD")
+	}
+
+	if err := worktree.Remove(t.Context(), keep()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || testgit.Run(t, main, "rev-parse", "topic") != head {
+		t.Fatal("expected only the checkout to be removed and the new commit to remain on topic")
 	}
 }
 

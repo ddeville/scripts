@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -15,7 +17,7 @@ import (
 var errInvalidBranchAction = errors.New("--branch must be delete-merged, keep, or force-delete")
 
 func removeCommand(options *settings) *cobra.Command {
-	var yes, dryRun bool
+	var yes, dryRun, asJSON bool
 
 	var branchAction string
 
@@ -29,6 +31,18 @@ func removeCommand(options *settings) *cobra.Command {
 			case "delete-merged", "keep", "force-delete":
 			default:
 				return fmt.Errorf("%w, got %q", errInvalidBranchAction, branchAction)
+			}
+
+			if asJSON {
+				if !filepath.IsAbs(target(args)) || branchAction == "force-delete" || dryRun == yes {
+					return fmt.Errorf("%w: --json requires an absolute path and --dry-run or --yes, and does not support force-delete", os.ErrInvalid)
+				}
+
+				if err := worktree.ServeRemoval(cmd.Context(), target(args), branchAction == "keep", yes, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
+					return fmt.Errorf("remove worktree: %w", err)
+				}
+
+				return nil
 			}
 
 			item, err := worktree.Resolve(cmd.Context(), options.root, options.directory, target(args))
@@ -100,6 +114,7 @@ func removeCommand(options *settings) *cobra.Command {
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "skip the confirmation prompt")
 	cmd.Flags().StringVar(&branchAction, "branch", "delete-merged", "local branch action (delete-merged, keep, or force-delete)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "read a picker request on stdin and return its removal plan as JSON")
 
 	return cmd
 }

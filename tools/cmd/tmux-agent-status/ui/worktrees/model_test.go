@@ -38,7 +38,7 @@ func TestRemoteSelectionDuringRefresh(t *testing.T) {
 		t.Fatalf("Enter during refresh would open %+v", selected)
 	}
 
-	if cmd := m.BeginRemove(t.Context()); cmd != nil || m.Modal() {
-		t.Fatal("remote selection started local worktree removal")
+	if cmd := m.BeginRemove(t.Context()); cmd == nil || m.remove == nil || m.remove.item.Location() != dev.Location() {
+		t.Fatal("removal lost the remote selection during refresh")
 	}
 }
