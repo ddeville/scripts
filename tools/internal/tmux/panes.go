@@ -18,7 +18,16 @@ var (
 
 // SingleClient returns the only attached client, refusing an ambiguous choice.
 func SingleClient(ctx context.Context) (string, error) {
-	output, err := run(ctx, "list-clients", "-F", "#{client_name}")
+	return singleClient(ctx, "1")
+}
+
+// ActiveClient selects the client viewing this pane, even if the pane moved.
+func (p Attachment) ActiveClient(ctx context.Context) (string, error) {
+	return singleClient(ctx, "#{==:#{pane_id},"+p.ID+"}")
+}
+
+func singleClient(ctx context.Context, filter string) (string, error) {
+	output, err := run(ctx, "list-clients", "-f", filter, "-F", "#{client_name}")
 	if err != nil {
 		return "", fmt.Errorf("read tmux clients: %w", err)
 	}

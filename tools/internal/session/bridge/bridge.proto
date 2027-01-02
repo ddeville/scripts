@@ -6,7 +6,20 @@ option go_package = "github.com/ddeville/scripts/tools/internal/session/bridge";
 
 service Bridge {
   rpc Ping(PingRequest) returns (PingResponse);
+  rpc OpenWorkspace(OpenWorkspaceRequest) returns (OpenWorkspaceResponse);
 }
 
 message PingRequest {}
 message PingResponse {}
+
+message OpenWorkspaceRequest {
+  // The pane determines the SSH host. The path is absolute on that host.
+  string path = 1;
+  // Omit to resume. An empty string opens the fork picker.
+  optional string fork_thread_id = 2;
+  bool switch_client = 3;
+}
+
+message OpenWorkspaceResponse {
+  string session_id = 1;
+}

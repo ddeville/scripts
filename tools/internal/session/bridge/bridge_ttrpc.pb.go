@@ -9,6 +9,7 @@ import (
 
 type BridgeService interface {
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
+	OpenWorkspace(context.Context, *OpenWorkspaceRequest) (*OpenWorkspaceResponse, error)
 }
 
 func RegisterBridgeService(srv *ttrpc.Server, svc BridgeService) {
@@ -20,6 +21,13 @@ func RegisterBridgeService(srv *ttrpc.Server, svc BridgeService) {
 					return nil, err
 				}
 				return svc.Ping(ctx, &req)
+			},
+			"OpenWorkspace": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req OpenWorkspaceRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.OpenWorkspace(ctx, &req)
 			},
 		},
 	})
@@ -38,6 +46,14 @@ func NewBridgeClient(client *ttrpc.Client) BridgeService {
 func (c *bridgeClient) Ping(ctx context.Context, req *PingRequest) (*PingResponse, error) {
 	var resp PingResponse
 	if err := c.client.Call(ctx, "bridge.v1.Bridge", "Ping", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *bridgeClient) OpenWorkspace(ctx context.Context, req *OpenWorkspaceRequest) (*OpenWorkspaceResponse, error) {
+	var resp OpenWorkspaceResponse
+	if err := c.client.Call(ctx, "bridge.v1.Bridge", "OpenWorkspace", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

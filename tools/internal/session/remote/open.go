@@ -113,20 +113,38 @@ func (o Options) initialProgram(role, dir string) []string {
 	}
 }
 
+// A pane wrapper can outlive its login. Keep the current agent with the
+// request so new connections and restored panes use the same credentials.
+type openRequest struct {
+	path    string
+	agent   string
+	options Options
+}
+
 // Open finds or creates a workspace and reconciles its remote terminals.
 func Open(ctx context.Context, host, request string, options Options) (tmux.Session, bool, error) {
-	master, err := sshmux.ForSession(host, rand.Text())
-	if err != nil {
-		return tmux.Session{}, false, fmt.Errorf("prepare workspace connection: %w", err)
-	}
-
-	return OpenWithMaster(ctx, master, request, options)
+	r := openRequest{path: request, agent: os.Getenv("SSH_AUTH_SOCK"), options: options}
+	return r.onHost(ctx, host)
 }
 
 // OpenWithMaster takes ownership of a private master. A new session keeps it
 // even if a later setup step fails. An existing session keeps its own master.
 func OpenWithMaster(ctx context.Context, master sshmux.Master, request string, options Options) (tmux.Session, bool, error) {
-	target, created, err := open(ctx, master, request, options)
+	r := openRequest{path: request, agent: os.Getenv("SSH_AUTH_SOCK"), options: options}
+	return r.withMaster(ctx, master)
+}
+
+func (r openRequest) onHost(ctx context.Context, host string) (tmux.Session, bool, error) {
+	master, err := sshmux.ForSession(host, rand.Text())
+	if err != nil {
+		return tmux.Session{}, false, fmt.Errorf("prepare workspace connection: %w", err)
+	}
+
+	return r.withMaster(ctx, master)
+}
+
+func (r openRequest) withMaster(ctx context.Context, master sshmux.Master) (tmux.Session, bool, error) {
+	target, created, err := r.open(ctx, master)
 	if !created {
 		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -137,8 +155,8 @@ func OpenWithMaster(ctx context.Context, master sshmux.Master, request string, o
 	return target, created, err
 }
 
-func open(ctx context.Context, initial sshmux.Master, request string, options Options) (tmux.Session, bool, error) {
-	host := initial.Host
+func (r openRequest) open(ctx context.Context, initial sshmux.Master) (tmux.Session, bool, error) {
+	host, request := initial.Host, r.path
 	if host == "" || request == "" {
 		return tmux.Session{}, false, fmt.Errorf("%w: expected an SSH host and remote path", os.ErrInvalid)
 	}
@@ -171,7 +189,7 @@ func open(ctx context.Context, initial sshmux.Master, request string, options Op
 		return tmux.Session{}, false, fmt.Errorf("list sessions: %w", err)
 	}
 
-	known, candidate := matchingSessions(sessions, host, request, options.Name)
+	known, candidate := matchingSessions(sessions, host, request, r.options.Name)
 
 	for range 2 {
 		master := initial
@@ -187,14 +205,15 @@ func open(ctx context.Context, initial sshmux.Master, request string, options Op
 			return tmux.Session{}, false, err
 		}
 
-		if err := m.inspect(ctx, os.Getenv("SSH_AUTH_SOCK"), request); err != nil {
+		if err := m.inspect(ctx, r.agent, request); err != nil {
 			m.close()
 			return tmux.Session{}, false, fmt.Errorf("inspect workspace: %w", err)
 		}
 
 		owner := known[m.dir]
 		if owner.target.ID == candidate.target.ID {
-			err := owner.reconcile(ctx, m, request, options, helper)
+			owner.Request, owner.Agent = request, r.agent
+			err := owner.reconcile(ctx, m, r.options, helper)
 			created := candidate.target.ID == "" && owner.target.ID != ""
 
 			return owner.target, created, err
@@ -208,7 +227,7 @@ func open(ctx context.Context, initial sshmux.Master, request string, options Op
 	return tmux.Session{}, false, fmt.Errorf("%w: remote workspace changed while opening %s", os.ErrInvalid, request)
 }
 
-func (s *remoteSession) reconcile(ctx context.Context, m *management, request string, options Options, helper string) error {
+func (s *remoteSession) reconcile(ctx context.Context, m *management, options Options, helper string) error {
 	defer m.close()
 
 	if !path.IsAbs(m.dir) || !utf8.ValidString(m.dir) {
@@ -222,7 +241,6 @@ func (s *remoteSession) reconcile(ctx context.Context, m *management, request st
 	}
 
 	s.target.Path = s.Path
-	s.Request, s.Agent = request, os.Getenv("SSH_AUTH_SOCK")
 
 	meta, err := json.Marshal(s)
 	if err != nil {
