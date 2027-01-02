@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -32,21 +33,21 @@ func removeCommand(options *settings) *cobra.Command {
 				return fmt.Errorf("%w, got %q", errInvalidBranchAction, branchAction)
 			}
 
-			item, err := worktree.Resolve(cmd.Context(), options.root, options.directory, target(args))
-			if err != nil {
-				return fmt.Errorf("resolve worktree: %w", err)
-			}
-
 			if asJSON {
-				if branchAction == "force-delete" || dryRun == yes {
-					return fmt.Errorf("%w: --json requires --dry-run or --yes and does not support force-delete", os.ErrInvalid)
+				if !filepath.IsAbs(target(args)) || branchAction == "force-delete" || dryRun == yes {
+					return fmt.Errorf("%w: --json requires an absolute path and --dry-run or --yes, and does not support force-delete", os.ErrInvalid)
 				}
 
-				if err := worktree.ServeRemoval(cmd.Context(), item, branchAction == "keep", yes, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
+				if err := worktree.ServeRemoval(cmd.Context(), target(args), branchAction == "keep", yes, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
 					return fmt.Errorf("remove worktree: %w", err)
 				}
 
 				return nil
+			}
+
+			item, err := worktree.Resolve(cmd.Context(), options.root, options.directory, target(args))
+			if err != nil {
+				return fmt.Errorf("resolve worktree: %w", err)
 			}
 
 			plan, err := worktree.PlanRemovalWithBranchOptions(cmd.Context(), item, branchAction == "keep", branchAction == "force-delete")

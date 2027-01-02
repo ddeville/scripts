@@ -10,7 +10,6 @@ import (
 
 	"github.com/ddeville/scripts/tools/internal/git"
 	"github.com/ddeville/scripts/tools/internal/session/bridge"
-	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
@@ -93,7 +92,8 @@ func createWorktree(ctx context.Context, root string, options CreateOptions) (In
 // Resolve accepts a managed name, repo/name, path, or the current checkout.
 func Resolve(ctx context.Context, root, directory, target string) (Info, error) {
 	if target == "" || target == "." {
-		return inspect(ctx, directory)
+		item, _, err := inspect(ctx, directory)
+		return item, err
 	}
 
 	items, err := Discover(root)
@@ -132,27 +132,29 @@ func Resolve(ctx context.Context, root, directory, target string) (Info, error) 
 		path = filepath.Join(directory, path)
 	}
 
-	return inspect(ctx, path)
+	item, _, err := inspect(ctx, path)
+
+	return item, err
 }
 
-func inspect(ctx context.Context, path string) (Info, error) {
+func inspect(ctx context.Context, path string) (Info, string, error) {
 	source, main, err := git.Locate(ctx, path)
 	if err != nil {
-		return Info{}, fmt.Errorf("locate repository: %w", err)
+		return Info{}, "", fmt.Errorf("locate repository: %w", err)
 	}
 
 	if source == main {
-		return Info{}, fmt.Errorf("%w: %s is the main checkout", git.ErrNotLinkedWorktree, source)
+		return Info{}, "", fmt.Errorf("%w: %s is the main checkout", git.ErrNotLinkedWorktree, source)
 	}
 
 	item, err := readCheckout(source)
 	if err != nil {
-		return Info{}, fmt.Errorf("%s: %w", source, err)
+		return Info{}, "", fmt.Errorf("%s: %w", source, err)
 	}
 
 	item.Repo, item.Name = filepath.Base(main), filepath.Base(source)
 
-	return item, nil
+	return item, main, nil
 }
 
 // Removal records the checkout, branch, and sessions reviewed before deletion.
@@ -165,7 +167,7 @@ type Removal struct {
 	MainPath   string         `json:"main_path"`
 	Head       string         `json:"head"`
 
-	master      *sshmux.Master
+	remote      *remoteRemoval
 	branchBase  string
 	forceBranch bool
 }
@@ -177,11 +179,11 @@ func PlanRemoval(ctx context.Context, item Info, keepBranch bool) (Removal, erro
 
 // PlanRemovalWithBranchOptions can skip the merge check for a named branch.
 func PlanRemovalWithBranchOptions(ctx context.Context, item Info, keepBranch, forceBranch bool) (Removal, error) {
-	return planRemoval(ctx, item, keepBranch, forceBranch, nil)
+	return planRemoval(ctx, item.Path, keepBranch, forceBranch, nil)
 }
 
-func planRemoval(ctx context.Context, item Info, keepBranch, forceBranch bool, prefixes []string) (Removal, error) {
-	item, err := inspect(ctx, item.Path)
+func planRemoval(ctx context.Context, path string, keepBranch, forceBranch bool, prefixes []string) (Removal, error) {
+	item, main, err := inspect(ctx, path)
 	if err != nil {
 		return Removal{}, err
 	}
@@ -195,37 +197,28 @@ func planRemoval(ctx context.Context, item Info, keepBranch, forceBranch bool, p
 		return Removal{}, fmt.Errorf("%w: %s", ErrDirty, item.Path)
 	}
 
-	_, main, err := git.Locate(ctx, item.Path)
-	if err != nil {
-		return Removal{}, fmt.Errorf("locate repository: %w", err)
-	}
-
-	plan := Removal{Worktree: item, MainPath: main}
-
 	branch, err := git.CurrentBranch(ctx, item.Path)
 	if err != nil {
 		return Removal{}, fmt.Errorf("read branch: %w", err)
 	}
+
+	plan := Removal{Worktree: item, MainPath: main, Branch: branch}
 
 	plan.Head, err = git.ResolveCommit(ctx, item.Path, "HEAD")
 	if err != nil {
 		return Removal{}, fmt.Errorf("read worktree HEAD: %w", err)
 	}
 
-	if branch == "" {
+	switch {
+	case branch == "":
 		if err := git.CheckMerged(ctx, main, plan.Head, "HEAD"); err != nil {
 			return Removal{}, fmt.Errorf("%w: %w", ErrUnmergedDetached, err)
 		}
-	}
-
-	if keepBranch {
-		plan.KeptBranch = branch
-	} else if branch != "" {
-		plan.Branch = branch
-		plan.forceBranch = forceBranch
-	}
-
-	if plan.Branch != "" && !plan.forceBranch {
+	case keepBranch:
+		plan.KeptBranch, plan.Branch = branch, ""
+	case forceBranch:
+		plan.forceBranch = true
+	default:
 		plan.branchBase, err = git.BranchDeletionBase(ctx, main, branch)
 		if errors.Is(err, git.ErrNotMerged) {
 			return Removal{}, fmt.Errorf("%w; use --branch=keep to retain it or --branch=force-delete to delete it", err)
@@ -268,8 +261,8 @@ func planRemoval(ctx context.Context, item Info, keepBranch, forceBranch bool, p
 
 // Remove rechecks a removal plan before removing its checkout and resources.
 func Remove(ctx context.Context, plan Removal) error {
-	if plan.master != nil {
-		_, err := remoteRemoval(ctx, *plan.master, plan.Worktree, plan.KeptBranch != "", &plan)
+	if plan.remote != nil {
+		_, err := plan.remote.run(ctx, &plan)
 		return err
 	}
 
