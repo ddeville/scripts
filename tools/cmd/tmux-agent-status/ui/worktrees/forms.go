@@ -63,17 +63,20 @@ func (m *Model) BeginCreate(id string, pending, fromTree bool) tea.Cmd {
 		form.inputs[i].CharLimit = 4096
 	}
 
-	source := m.source
-	if selected, ok := m.Selected(); fromTree && ok {
-		source, form.host = selected.Path, selected.Host
+	// A remote repo may have no row, or still be loading. A local row
+	// selected automatically in the meantime must not change the host.
+	source := m.remoteOrigin
+	if selected, ok := m.Selected(); fromTree && ok && (m.navigated || source.Host == "") {
+		source = selected
 
 		if m.navigated {
 			id, pending = "", false
 		}
 	}
 
+	form.host = source.Host
 	form.originPending = pending
-	form.inputs[1].SetValue(source)
+	form.inputs[1].SetValue(cmp.Or(source.Path, m.localDir))
 	form.inputs[2].SetValue("HEAD")
 	form.setWidth(m.width + 2)
 	m.create, m.notice = form, ""
@@ -271,7 +274,7 @@ func (m *Model) submitCreate(ctx context.Context) tea.Cmd {
 
 	options.Directory = worktree.ExpandHome(options.Directory)
 	if !filepath.IsAbs(options.Directory) {
-		options.Directory = filepath.Join(m.source, options.Directory)
+		options.Directory = filepath.Join(m.localDir, options.Directory)
 	}
 
 	return m.tasks.Track(func() tea.Msg {
@@ -384,14 +387,19 @@ func (m *Model) updateRemovalDetails() {
 func (m *Model) removed(msg removedMsg) tea.Cmd {
 	m.remove = nil
 
-	m.notice = "Removed " + msg.plan.Worktree.Name
+	item := msg.plan.Worktree
+
+	m.notice = "Removed " + item.Name
 	switch {
 	case msg.err != nil:
 		m.notice = msg.err.Error()
-	case msg.plan.Worktree.Host != "":
-		m.notice = "Removed " + msg.plan.Worktree.Location()
-	case m.source == msg.plan.Worktree.Path || strings.HasPrefix(m.source, msg.plan.Worktree.Path+string(filepath.Separator)):
-		m.source = msg.plan.MainPath
+	case item.Host != "":
+		m.notice = "Removed " + item.Location()
+		if m.remoteOrigin.Location() == item.Location() {
+			m.remoteOrigin.Path = msg.plan.MainPath
+		}
+	case m.localDir == item.Path || strings.HasPrefix(m.localDir, item.Path+string(filepath.Separator)):
+		m.localDir = msg.plan.MainPath
 	}
 
 	return m.Reload("")
