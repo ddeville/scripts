@@ -1,5 +1,5 @@
 ---
-name: Devbox integration
+name: Integration tests
 
 on:
   pull_request:
@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 jobs:
-  devbox:
-    name: Remote devbox
+  remote:
+    name: Remote tmux and devbox
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,12 +31,19 @@ jobs:
           go-version-file: tools/go.mod
           cache-dependency-path: tools/go.sum
       - name: Install test dependencies
+        id: dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends stow
+          sudo apt-get install -y --no-install-recommends openssh-server stow
           go -C tools mod download
           ln -s "$GITHUB_WORKSPACE" "$HOME/scripts"
-          go -C tools run ./cmd/devbox-bootstrap install tmux
+          go -C tools run ./cmd/devbox-bootstrap install tmux zmx
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Test remote tmux workspaces
+        working-directory: tools
+        run: |
+          go build -o "$RUNNER_TEMP/bin/" ./cmd/tmux-session ./cmd/tmux-remote-pane
+          cmd/tmux-session/testdata/remote.sh "$RUNNER_TEMP/bin/tmux-session"
       - name: Test the remote devbox in Docker
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: tools/cmd/devbox-bootstrap/testdata/remote.sh
