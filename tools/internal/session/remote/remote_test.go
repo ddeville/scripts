@@ -10,6 +10,40 @@ import (
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
+func TestRemovalTargetsFollowMovedAndDetachedTerminals(t *testing.T) {
+	t.Parallel()
+
+	w := Workspace{Host: "dev", Path: "/api/side", Name: "side"}
+	detached := zmx.NewID(w.prefix(), "repo")
+	w.Name = "review"
+	moved := zmx.NewID(w.prefix(), "editor")
+	w.Path = "/other/side"
+	other := zmx.NewID(w.prefix(), "editor")
+
+	sessions := []tmux.Session{
+		{ID: "$1", Remote: `{"host":"dev","path":"/api/side","name":"review","connection":"a"}`},
+		{ID: "$2", Name: "mixed"},
+	}
+	panes := map[string]tmux.Attachment{
+		"%1": {SessionID: "$1", Host: "dev", Terminal: other},
+		"%2": {SessionID: "$2", Host: "dev", Terminal: moved},
+		"%3": {SessionID: "$2"},
+	}
+	inventory := zmx.Inventory{detached: zmx.Detached, moved: zmx.Attached, other: zmx.Attached, "manual": zmx.Attached}
+
+	affected, ids, err := removalTargets("dev", "/api/side", sessions, panes, inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{moved, detached}
+	slices.Sort(want)
+
+	if !slices.Equal(ids, want) || !slices.Equal(affected, sessions[1:]) {
+		t.Fatalf("removal would affect sessions %v and terminals %v, want only the mixed session and %v", affected, ids, want)
+	}
+}
+
 func TestPlanRestoresMovedAndUnattachedSurvivors(t *testing.T) {
 	t.Parallel()
 

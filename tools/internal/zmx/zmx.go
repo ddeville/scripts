@@ -110,11 +110,17 @@ done`
 	return command(script, request)
 }
 
-// Stop returns the inventory even if the terminal ended during a disconnect.
-func Stop(id string) string {
-	return command(`zmx kill "$1" >/dev/null || :
-zmx list
-printf '\000'`, id)
+// List reads the same inventory as Inspect without holding an interactive channel.
+func List() string {
+	return command("zmx list")
+}
+
+// Stop returns the inventory even if a terminal ended during a disconnect.
+func Stop(ids ...string) string {
+	return command(`for id do
+    zmx kill "$id" >/dev/null || :
+done
+zmx list`, ids...)
 }
 
 // Attach starts a program or shell in dir. An empty dir only reattaches.

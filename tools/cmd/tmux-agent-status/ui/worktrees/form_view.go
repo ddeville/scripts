@@ -2,6 +2,7 @@ package worktrees
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -92,26 +93,39 @@ func (m *Model) createView(width, rows int) string {
 
 func (m *Model) removalContent(width int) string {
 	form := m.remove
-	lines := []string{tui.Title.Render(tui.CleanLine(form.item.Repo + " / " + form.item.Name)), tui.Muted.Render(ansi.Wrap(tui.ShortPath(form.item.Path), width, "")), ""}
 
-	branch := "Delete branch: " + form.item.Branch
-	if form.keepBranch {
-		branch = "Keep branch: " + form.item.Branch
+	item := form.item
+	if !form.checking && form.err == nil {
+		item = form.plan.Worktree
 	}
 
-	if strings.HasPrefix(form.item.Branch, "detached ") {
+	lines := []string{tui.Title.Render(tui.CleanLine(item.Repo + " / " + item.Name)), tui.Muted.Render(ansi.Wrap(tui.ShortPath(item.Location()), width, "")), ""}
+
+	branch := "Delete branch: " + item.Branch
+	if form.keepBranch {
+		branch = "Keep branch: " + item.Branch
+	}
+
+	if strings.HasPrefix(item.Branch, "detached ") {
 		branch = "Detached HEAD; no branch to delete."
 	}
 
 	lines = append(lines, tui.CleanLine(branch), "")
 
 	if !form.checking && form.err == nil {
+		action := "Close tmux session: "
+		if item.Host != "" {
+			action = "Close worktree panes in: "
+
+			lines = append(lines, fmt.Sprintf("Remote terminals to stop: %d", len(form.plan.Terminals)))
+		}
+
 		if len(form.plan.Sessions) == 0 {
 			lines = append(lines, tui.Muted.Render("No tmux sessions to close."))
 		}
 
 		for _, session := range form.plan.Sessions {
-			lines = append(lines, "Close tmux session: "+tui.CleanLine(session.Name))
+			lines = append(lines, action+tui.CleanLine(session.Name))
 		}
 
 		lines = append(lines, "", tui.Red.Render("Press y to remove this worktree."))
