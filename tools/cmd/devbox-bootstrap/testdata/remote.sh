@@ -17,10 +17,18 @@ cleanup() {
       ssh -S "$socket" -O exit fixture 2>/dev/null || :
     fi
   done
-  rm -rf -- "$root"
   if [[ -n $container ]]; then
     docker stop -t 1 "$container" >/dev/null
   fi
+
+  # The monitor's final tmux scan can recreate the socket directory.
+  local deadline=$((SECONDS + 5))
+  for socket in "$root"/cache/tmux-session/agents-*; do
+    while [[ -S $socket ]] && ((SECONDS < deadline)); do
+      sleep 0.1
+    done
+  done
+  rm -rf -- "$root"
 }
 trap cleanup EXIT
 
