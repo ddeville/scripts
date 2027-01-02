@@ -336,7 +336,7 @@ func (m *Model) planRemove(ctx context.Context) tea.Cmd {
 			return plannedMsg{plan: plan, version: version, err: err}
 		}
 
-		plan, err := worktree.PlanRemoval(ctx, item, worktree.RemovalOptions{KeepBranch: keep})
+		plan, err := worktree.PlanRemoval(ctx, item, keep)
 
 		return plannedMsg{plan: plan, version: version, err: err}
 	}

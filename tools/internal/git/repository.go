@@ -30,21 +30,20 @@ func Locate(ctx context.Context, directory string) (root, main string, err error
 	return canonical(root), canonical(main), nil
 }
 
-// Status reports clean, dirty, or unknown, including non-ignored untracked files.
-func Status(ctx context.Context, path string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+// Runner executes Git in a directory, locally or on a remote host.
+type Runner func(dir string, args ...string) (string, error)
 
-	output, err := run(ctx, path, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
-	if err != nil {
-		return "unknown", fmt.Errorf("read Git status: %w", err)
+// Local runs Git commands on this machine.
+func Local(ctx context.Context) Runner {
+	return func(dir string, args ...string) (string, error) {
+		return run(ctx, dir, args...)
 	}
+}
 
-	if output != "" {
-		return "dirty", nil
-	}
-
-	return "clean", nil
+// Dirty includes non-ignored untracked files.
+func (git Runner) Dirty(path string) (bool, error) {
+	output, err := git(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+	return output != "", err
 }
 
 // StatusShort returns Git's short status, including non-ignored untracked files.
@@ -60,17 +59,12 @@ func ResolveCommit(ctx context.Context, path, ref string) (string, error) {
 	return run(ctx, path, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 }
 
-// CurrentBranch returns the current branch, or an empty string for detached HEAD.
-func CurrentBranch(ctx context.Context, path string) (string, error) {
-	return run(ctx, path, "branch", "--show-current")
-}
-
 // ErrNotMerged means the branch cannot be deleted without losing unmerged commits.
 var ErrNotMerged = errors.New("branch is not merged")
 
 // CheckMerged checks that ref is reachable from base.
-func CheckMerged(ctx context.Context, path, ref, base string) error {
-	_, err := run(ctx, path, "merge-base", "--is-ancestor", ref, base)
+func (git Runner) CheckMerged(path, ref, base string) error {
+	_, err := git(path, "merge-base", "--is-ancestor", ref, base)
 	if exited(err, 1) {
 		return fmt.Errorf("%w: %s", ErrNotMerged, strings.TrimPrefix(ref, "refs/heads/"))
 	}
@@ -79,15 +73,15 @@ func CheckMerged(ctx context.Context, path, ref, base string) error {
 }
 
 // BranchDeletionBase returns an alternate local base for branch -d when needed.
-func BranchDeletionBase(ctx context.Context, path, branch string) (string, error) {
+func (git Runner) BranchDeletionBase(path, branch string) (string, error) {
 	ref := "refs/heads/" + branch
 
-	upstream, err := run(ctx, path, "rev-parse", "--verify", "--end-of-options", branch+"@{upstream}")
+	upstream, err := git(path, "rev-parse", "--verify", "--end-of-options", branch+"@{upstream}")
 	if err == nil {
-		return "", CheckMerged(ctx, path, ref, upstream)
+		return "", git.CheckMerged(path, ref, upstream)
 	}
 
-	mergedErr := CheckMerged(ctx, path, ref, "HEAD")
+	mergedErr := git.CheckMerged(path, ref, "HEAD")
 	if !errors.Is(mergedErr, ErrNotMerged) {
 		return "", mergedErr
 	}
@@ -98,7 +92,7 @@ func BranchDeletionBase(ctx context.Context, path, branch string) (string, error
 	}
 
 	// Preserve an upstream configuration even when its ref is missing.
-	_, err = run(ctx, path, "config", "--get", "branch."+branch+".merge")
+	_, err = git(path, "config", "--get", "branch."+branch+".merge")
 	switch {
 	case err == nil:
 		return "", mergedErr
@@ -106,7 +100,7 @@ func BranchDeletionBase(ctx context.Context, path, branch string) (string, error
 		return "", err
 	}
 
-	output, err := run(ctx, path, "for-each-ref", "--contains="+ref, "--format=%(refname)%09%(symref)", "refs/heads/")
+	output, err := git(path, "for-each-ref", "--contains="+ref, "--format=%(refname)%09%(symref)", "refs/heads/")
 	if err != nil {
 		return "", err
 	}
@@ -122,9 +116,9 @@ func BranchDeletionBase(ctx context.Context, path, branch string) (string, error
 }
 
 // DeleteBranch force-deletes a branch or checks it against the selected base.
-func DeleteBranch(ctx context.Context, path, branch, base string, force bool) error {
+func (git Runner) DeleteBranch(path, branch, base string, force bool) error {
 	if force {
-		_, err := run(ctx, path, "branch", "-D", "--", branch)
+		_, err := git(path, "branch", "-D", "--", branch)
 		return err
 	}
 
@@ -134,7 +128,7 @@ func DeleteBranch(ctx context.Context, path, branch, base string, force bool) er
 		args = append([]string{"-c", "branch." + branch + ".remote=.", "-c", "branch." + branch + ".merge=" + base}, args...)
 	}
 
-	_, err := run(ctx, path, args...)
+	_, err := git(path, args...)
 
 	return err
 }

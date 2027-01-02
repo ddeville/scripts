@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/ddeville/scripts/tools/internal/git"
+	"github.com/ddeville/scripts/tools/internal/session/remote"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 )
@@ -18,9 +20,7 @@ var (
 	ErrDirty = errors.New("worktree has local changes")
 	// ErrUnmergedDetached prevents discarding commits without a branch to keep.
 	ErrUnmergedDetached = errors.New("detached HEAD has unmerged commits; create a branch before removing it")
-	// ErrCleanup means Git removed the checkout but subsequent cleanup failed.
-	ErrCleanup     = errors.New("checkout removed but cleanup failed")
-	errInvalidName = errors.New("worktree name must be a single directory name")
+	errInvalidName      = errors.New("worktree name must be a single directory name")
 )
 
 // CreateOptions selects the source checkout, committed base, and session setup.
@@ -53,12 +53,15 @@ func createWorktree(ctx context.Context, root string, options CreateOptions) (In
 
 	base := options.Base
 	if base == "" {
-		state, statusErr := git.Status(ctx, source)
+		check, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		dirty, statusErr := git.Local(check).Dirty(source)
 		if statusErr != nil {
 			return Info{}, fmt.Errorf("check source worktree: %w", statusErr)
 		}
 
-		if state != "clean" {
+		if dirty {
 			return Info{}, fmt.Errorf("%w; pass --base HEAD to leave changes in the source checkout", ErrDirty)
 		}
 
@@ -155,77 +158,69 @@ func inspect(ctx context.Context, path string) (Info, error) {
 	return item, nil
 }
 
-// RemovalOptions controls branch deletion and session cleanup.
-type RemovalOptions struct {
-	KeepBranch, ForceBranch, NoTmux bool
-}
-
 // Removal records the checkout, branch, and sessions reviewed before deletion.
 type Removal struct {
-	Worktree   Info           `json:"worktree"`
-	MainPath   string         `json:"main_path"`
-	Head       string         `json:"head"`
-	Branch     string         `json:"delete_branch,omitempty"`
-	KeptBranch string         `json:"keep_branch,omitempty"`
-	Sessions   []tmux.Session `json:"sessions,omitempty"`
-	Terminals  []string       `json:"-"`
+	Worktree   Info
+	Branch     string
+	KeptBranch string
+	Sessions   []tmux.Session
+	Terminals  []string
+	MainPath   string
 
-	branchBase string
-	options    RemovalOptions
-	master     *sshmux.Master
+	head        git.Head
+	branchBase  string
+	forceBranch bool
+	master      *sshmux.Master
 }
 
 // PlanRemoval checks that a worktree is clean and its commits will be preserved.
-func PlanRemoval(ctx context.Context, item Info, options RemovalOptions) (Removal, error) {
+func PlanRemoval(ctx context.Context, item Info, keepBranch bool) (Removal, error) {
+	return PlanRemovalWithBranchOptions(ctx, item, keepBranch, false)
+}
+
+// PlanRemovalWithBranchOptions can skip the merge check for a named branch.
+func PlanRemovalWithBranchOptions(ctx context.Context, item Info, keepBranch, forceBranch bool) (Removal, error) {
 	if item.Host != "" {
 		return Removal{}, fmt.Errorf("%w: remote removal requires an SSH connection", os.ErrInvalid)
 	}
 
-	item, err := inspect(ctx, item.Path)
+	return planRemoval(ctx, item, keepBranch, forceBranch, nil)
+}
+
+func planRemoval(ctx context.Context, item Info, keepBranch, forceBranch bool, master *sshmux.Master) (Removal, error) {
+	plan := Removal{Worktree: item, forceBranch: forceBranch, master: master}
+	repo := plan.git(ctx)
+
+	main, head, err := repo.LinkedWorktree(item.Path)
 	if err != nil {
-		return Removal{}, err
+		return Removal{}, fmt.Errorf("inspect worktree: %w", err)
 	}
 
-	state, err := git.Status(ctx, item.Path)
+	dirty, err := repo.Dirty(item.Path)
 	if err != nil {
 		return Removal{}, fmt.Errorf("check worktree status: %w", err)
 	}
 
-	if state != "clean" {
+	if dirty {
 		return Removal{}, fmt.Errorf("%w: %s", ErrDirty, item.Path)
 	}
 
-	_, main, err := git.Locate(ctx, item.Path)
-	if err != nil {
-		return Removal{}, fmt.Errorf("locate repository: %w", err)
-	}
+	plan.MainPath, plan.head = main, head
+	plan.Worktree.Branch = head.Display()
 
-	head, err := git.ResolveCommit(ctx, item.Path, "HEAD")
-	if err != nil {
-		return Removal{}, fmt.Errorf("read HEAD: %w", err)
-	}
-
-	plan := Removal{Worktree: item, MainPath: main, Head: head, options: options}
-
-	branch, err := git.CurrentBranch(ctx, item.Path)
-	if err != nil {
-		return Removal{}, fmt.Errorf("read branch: %w", err)
-	}
-
-	if branch == "" {
-		if err := git.CheckMerged(ctx, main, head, "HEAD"); err != nil {
+	switch {
+	case head.Branch == "":
+		if err := repo.CheckMerged(main, head.Commit, "HEAD"); err != nil {
 			return Removal{}, fmt.Errorf("%w: %w", ErrUnmergedDetached, err)
 		}
+	case keepBranch:
+		plan.KeptBranch = head.Branch
+	default:
+		plan.Branch = head.Branch
 	}
 
-	if options.KeepBranch {
-		plan.KeptBranch = branch
-	} else {
-		plan.Branch = branch
-	}
-
-	if plan.Branch != "" && !options.ForceBranch {
-		plan.branchBase, err = git.BranchDeletionBase(ctx, main, branch)
+	if plan.Branch != "" && !forceBranch {
+		plan.branchBase, err = repo.BranchDeletionBase(main, plan.Branch)
 		if errors.Is(err, git.ErrNotMerged) {
 			return Removal{}, fmt.Errorf("%w; use --branch=keep to retain it or --branch=force-delete to delete it", err)
 		}
@@ -235,7 +230,12 @@ func PlanRemoval(ctx context.Context, item Info, options RemovalOptions) (Remova
 		}
 	}
 
-	if options.NoTmux {
+	if master != nil {
+		plan.Sessions, plan.Terminals, err = remote.WorkspaceTerminals(ctx, *master, item.Path)
+		if err != nil {
+			return Removal{}, fmt.Errorf("inspect remote terminals: %w", err)
+		}
+
 		return plan, nil
 	}
 
@@ -253,46 +253,49 @@ func PlanRemoval(ctx context.Context, item Info, options RemovalOptions) (Remova
 	return plan, nil
 }
 
-func (plan Removal) sameCheckout(current Removal) bool {
-	return current.Worktree.Path == plan.Worktree.Path && current.MainPath == plan.MainPath &&
-		current.Head == plan.Head && current.Branch == plan.Branch && current.KeptBranch == plan.KeptBranch
-}
-
 // Remove rechecks a removal plan before removing its checkout and resources.
 func Remove(ctx context.Context, plan Removal) error {
 	if plan.master != nil {
 		return plan.removeRemote(ctx)
 	}
 
-	current, err := PlanRemoval(ctx, plan.Worktree, plan.options)
+	return plan.remove(ctx)
+}
+
+func (plan Removal) remove(ctx context.Context) error {
+	current, err := planRemoval(ctx, plan.Worktree, plan.KeptBranch != "", plan.forceBranch, plan.master)
 	if err != nil {
 		return err
 	}
 
-	if !plan.sameCheckout(current) || !slices.Equal(current.Sessions, plan.Sessions) {
-		return fmt.Errorf("%w: worktree or tmux sessions changed; run remove again", os.ErrInvalid)
+	if current.head != plan.head || current.MainPath != plan.MainPath {
+		return fmt.Errorf("%w: worktree changed; run remove again", os.ErrInvalid)
 	}
 
-	if err := git.RemoveWorktree(ctx, current.MainPath, current.Worktree.Path); err != nil {
+	if !slices.Equal(current.Sessions, plan.Sessions) || !slices.Equal(current.Terminals, plan.Terminals) {
+		return fmt.Errorf("%w: worktree sessions changed; run remove again", os.ErrInvalid)
+	}
+
+	repo := current.git(ctx)
+	if err := repo.RemoveWorktree(current.MainPath, current.Worktree.Path); err != nil {
 		return fmt.Errorf("remove Git worktree: %w", err)
 	}
 
-	var cleanupErrors []error
-
+	var cleanupErr error
 	if current.Branch != "" {
-		if err := git.DeleteBranch(ctx, current.MainPath, current.Branch, current.branchBase, current.options.ForceBranch); err != nil {
-			cleanupErrors = append(cleanupErrors, err)
+		cleanupErr = repo.DeleteBranch(current.MainPath, current.Branch, current.branchBase, current.forceBranch)
+	}
+
+	if plan.master != nil {
+		cleanupErr = errors.Join(cleanupErr, remote.CloseTerminals(ctx, *plan.master, plan.Terminals))
+	} else {
+		for _, session := range current.Sessions {
+			cleanupErr = errors.Join(cleanupErr, tmux.KillSession(ctx, session.ID))
 		}
 	}
 
-	for _, session := range current.Sessions {
-		if err := tmux.KillSession(ctx, session.ID); err != nil {
-			cleanupErrors = append(cleanupErrors, err)
-		}
-	}
-
-	if len(cleanupErrors) > 0 {
-		return fmt.Errorf("%w: %w", ErrCleanup, errors.Join(cleanupErrors...))
+	if cleanupErr != nil {
+		return fmt.Errorf("removed %s, but cleanup failed: %w", plan.Worktree.Location(), cleanupErr)
 	}
 
 	return nil

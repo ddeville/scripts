@@ -15,6 +15,15 @@ var ErrNotLinkedWorktree = errors.New("not a linked worktree")
 // Head identifies the checked-out branch or detached commit.
 type Head struct{ Branch, Commit string }
 
+// Display names the branch or identifies a detached commit.
+func (h Head) Display() string {
+	if h.Branch != "" {
+		return h.Branch
+	}
+
+	return "detached " + h.Commit[:min(8, len(h.Commit))]
+}
+
 // OpenWorktreeMetadata opens the linked worktree's private Git directory.
 func OpenWorktreeMetadata(path string) (*os.Root, error) {
 	checkout, err := os.OpenRoot(path)
@@ -83,8 +92,43 @@ func AddWorktree(ctx context.Context, repository, path, branch, base string) err
 	return err
 }
 
+// LinkedWorktree reads the main checkout, branch and commit from a single
+// Git listing. Only an exact match after the main checkout can be removed.
+func (git Runner) LinkedWorktree(path string) (string, Head, error) {
+	list, err := git(path, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", Head{}, err
+	}
+
+	first, linked, _ := strings.Cut(list, "\x00\x00")
+	main, _, _ := strings.Cut(first, "\x00")
+
+	for entry := range strings.SplitSeq(linked, "\x00\x00") {
+		dir, fields, _ := strings.Cut(entry, "\x00")
+		if dir != "worktree "+path {
+			continue
+		}
+
+		var head Head
+
+		for field := range strings.SplitSeq(fields, "\x00") {
+			if commit, ok := strings.CutPrefix(field, "HEAD "); ok {
+				head.Commit = commit
+			} else if branch, ok := strings.CutPrefix(field, "branch refs/heads/"); ok {
+				head.Branch = branch
+			}
+		}
+
+		if head.Commit != "" {
+			return strings.TrimPrefix(main, "worktree "), head, nil
+		}
+	}
+
+	return "", Head{}, fmt.Errorf("%w: %s", ErrNotLinkedWorktree, path)
+}
+
 // RemoveWorktree removes a clean linked checkout using Git's safety checks.
-func RemoveWorktree(ctx context.Context, repository, path string) error {
-	_, err := run(ctx, repository, "worktree", "remove", "--", path)
+func (git Runner) RemoveWorktree(repository, path string) error {
+	_, err := git(repository, "worktree", "remove", "--", path)
 	return err
 }

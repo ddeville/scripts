@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,7 @@ import (
 var errInvalidBranchAction = errors.New("--branch must be delete-merged, keep, or force-delete")
 
 func removeCommand(options *settings) *cobra.Command {
-	var yes, dryRun, noTmux, asJSON bool
+	var yes, dryRun bool
 
 	var branchAction string
 
@@ -37,23 +36,26 @@ func removeCommand(options *settings) *cobra.Command {
 				return fmt.Errorf("resolve worktree: %w", err)
 			}
 
-			out := json.NewEncoder(cmd.OutOrStdout())
-
-			plan, err := worktree.PlanRemoval(cmd.Context(), item, worktree.RemovalOptions{
-				KeepBranch: branchAction == "keep", ForceBranch: branchAction == "force-delete", NoTmux: noTmux,
-			})
-			if asJSON && (dryRun || !yes || err != nil) {
-				if writeErr := out.Encode(worktree.RemovalPreview(plan, err)); writeErr != nil {
-					return fmt.Errorf("write preview: %w", writeErr)
-				}
-			}
-
+			plan, err := worktree.PlanRemovalWithBranchOptions(cmd.Context(), item, branchAction == "keep", branchAction == "force-delete")
 			if err != nil {
 				return fmt.Errorf("plan removal: %w", err)
 			}
 
-			if !asJSON {
-				printRemoval(cmd, plan, branchAction)
+			cmd.Printf("Remove worktree: %s\n", display(plan.Worktree.Path))
+
+			switch {
+			case plan.KeptBranch != "":
+				cmd.Printf("Keep branch: %s\n", display(plan.KeptBranch))
+			case plan.Branch != "" && branchAction == "force-delete":
+				cmd.Printf("Force-delete branch: %s\n", display(plan.Branch))
+			case plan.Branch != "":
+				cmd.Printf("Delete branch: %s\n", display(plan.Branch))
+			default:
+				cmd.Println("Branch: detached HEAD")
+			}
+
+			for _, session := range plan.Sessions {
+				cmd.Printf("Close tmux session: %s\n", display(session.Name))
 			}
 
 			if dryRun {
@@ -61,7 +63,7 @@ func removeCommand(options *settings) *cobra.Command {
 			}
 
 			if !yes {
-				cmd.PrintErr("Continue? [y/N] ")
+				cmd.Print("Continue? [y/N] ")
 
 				input, err := cli.NewInput(cmd.InOrStdin())
 				if err != nil {
@@ -76,26 +78,16 @@ func removeCommand(options *settings) *cobra.Command {
 
 				answer = strings.ToLower(strings.TrimSpace(answer))
 				if answer != "y" && answer != "yes" {
-					cmd.PrintErrln("Aborted.")
+					cmd.Println("Aborted.")
 					return nil
 				}
 			}
 
-			err = worktree.Remove(cmd.Context(), plan)
-			if asJSON {
-				result := worktree.RemovalReport{Removed: err == nil || errors.Is(err, worktree.ErrCleanup)}
-				if writeErr := out.Encode(result); writeErr != nil {
-					return fmt.Errorf("write removal result: %w", writeErr)
-				}
-			}
-
-			if err != nil {
+			if err := worktree.Remove(cmd.Context(), plan); err != nil {
 				return fmt.Errorf("remove worktree: %w", err)
 			}
 
-			if !asJSON {
-				cmd.Println("Removed worktree:", display(item.Path))
-			}
+			cmd.Println("Removed worktree:", display(item.Path))
 
 			return nil
 		},
@@ -104,27 +96,6 @@ func removeCommand(options *settings) *cobra.Command {
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "skip the confirmation prompt")
 	cmd.Flags().StringVar(&branchAction, "branch", "delete-merged", "local branch action (delete-merged, keep, or force-delete)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed")
-	cmd.Flags().BoolVar(&noTmux, "no-tmux", false, "leave tmux sessions alone")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "write the preview and removal result as separate JSON lines")
 
 	return cmd
-}
-
-func printRemoval(cmd *cobra.Command, plan worktree.Removal, branchAction string) {
-	cmd.Printf("Remove worktree: %s\n", display(plan.Worktree.Path))
-
-	switch {
-	case plan.KeptBranch != "":
-		cmd.Printf("Keep branch: %s\n", display(plan.KeptBranch))
-	case plan.Branch != "" && branchAction == "force-delete":
-		cmd.Printf("Force-delete branch: %s\n", display(plan.Branch))
-	case plan.Branch != "":
-		cmd.Printf("Delete branch: %s\n", display(plan.Branch))
-	default:
-		cmd.Println("Branch: detached HEAD")
-	}
-
-	for _, session := range plan.Sessions {
-		cmd.Printf("Close tmux session: %s\n", display(session.Name))
-	}
 }

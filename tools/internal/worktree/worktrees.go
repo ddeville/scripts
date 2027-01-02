@@ -110,14 +110,7 @@ func readCheckout(path string) (Info, error) {
 		return Info{}, fmt.Errorf("inspect worktree: %w", err)
 	}
 
-	item := Info{Path: canonical(path), Branch: head.Branch}
-	if item.Branch == "" {
-		item.Branch = "detached " + head.Commit[:min(8, len(head.Commit))]
-	}
-
-	item.Note = readNote(metadata)
-
-	return item, nil
+	return Info{Path: canonical(path), Branch: head.Display(), Note: readNote(metadata)}, nil
 }
 
 // SetStatus records the result of Git's short status for a checkout.
