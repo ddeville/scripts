@@ -16,57 +16,48 @@ import (
 	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/session/remote"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
-	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
 var errMissingWorktree = errors.New("worktree is missing from the remote PATH. Install it with devbox-bootstrap")
 
 // CreateOnHost prepares a new workspace without requiring an existing session.
-func CreateOnHost(ctx context.Context, host, root string, options CreateOptions) (Info, string, error) {
+func CreateOnHost(ctx context.Context, host, root string, options CreateOptions) (Info, error) {
 	master, err := sshmux.ForSession(host, rand.Text())
 	if err != nil {
-		return Info{}, "", fmt.Errorf("prepare SSH: %w", err)
+		return Info{}, fmt.Errorf("prepare SSH: %w", err)
 	}
 
 	if err := master.Connect(ctx, os.Getenv("SSH_AUTH_SOCK")); err != nil {
-		return Info{}, "", fmt.Errorf("start SSH: %w", err)
+		return Info{}, fmt.Errorf("start SSH: %w", err)
 	}
 
 	item, err := createRemoteWorktree(ctx, master, root, options)
 	if err != nil || options.NoTmux {
 		master.Stop(ctx)
-		return item, "", err
+		return item, err
 	}
 
 	target, _, err := remote.OpenWithMaster(ctx, master, item.Path, options.remoteSession())
 
-	return sessionResult(item, target, err)
+	return sessionResult(item, target.ID, err)
 }
 
 // CreateRemote borrows the source workspace's master only for the checkout.
 // The new workspace opens its own connection.
-func CreateRemote(ctx context.Context, master sshmux.Master, options CreateOptions) (Info, string, error) {
+func CreateRemote(ctx context.Context, master sshmux.Master, options CreateOptions) (Info, error) {
 	item, err := createRemoteWorktree(ctx, master, "", options)
 	if err != nil || options.NoTmux {
-		return item, "", err
+		return item, err
 	}
 
 	target, _, err := remote.Open(ctx, master.Host, item.Path, options.remoteSession())
 
-	return sessionResult(item, target, err)
+	return sessionResult(item, target.ID, err)
 }
 
 func (o CreateOptions) remoteSession() remote.Options {
 	return remote.Options{Fork: &remote.ForkOptions{Thread: o.Fork}}
-}
-
-func sessionResult(item Info, target tmux.Session, err error) (Info, string, error) {
-	if err != nil {
-		return item, "", fmt.Errorf("worktree created at %s, but session setup failed: %w", item.Location(), err)
-	}
-
-	return item, target.ID, nil
 }
 
 func createRemoteWorktree(ctx context.Context, master sshmux.Master, root string, options CreateOptions) (Info, error) {
@@ -138,7 +129,11 @@ var removalBlocks = []struct {
 
 // ServeRemoval handles a picker request on the devbox. Only the freshly
 // computed plan supplies deletion targets, even when the user has confirmed.
-func ServeRemoval(ctx context.Context, path string, keep, confirm bool, in io.Reader, out io.Writer) error {
+func ServeRemoval(ctx context.Context, path string, action BranchAction, confirm bool, in io.Reader, out io.Writer) error {
+	if action != DeleteMerged && action != KeepBranch {
+		return fmt.Errorf("%w: --json only supports --branch=delete-merged or --branch=keep", os.ErrInvalid)
+	}
+
 	var req removalRequest
 	if err := json.NewDecoder(in).Decode(&req); err != nil {
 		return fmt.Errorf("read removal request: %w", err)
@@ -148,7 +143,7 @@ func ServeRemoval(ctx context.Context, path string, keep, confirm bool, in io.Re
 		return fmt.Errorf("%w: expected workspace prefixes and a reviewed plan only with --yes", os.ErrInvalid)
 	}
 
-	plan, err := planRemoval(ctx, path, keep, false, req.Prefixes)
+	plan, err := planCheckoutRemoval(ctx, path, action)
 	if err != nil {
 		for _, block := range removalBlocks {
 			if errors.Is(err, block.err) {
@@ -156,6 +151,10 @@ func ServeRemoval(ctx context.Context, path string, keep, confirm bool, in io.Re
 			}
 		}
 
+		return err
+	}
+
+	if err := plan.findTerminals(ctx, req.Prefixes); err != nil {
 		return err
 	}
 
@@ -171,17 +170,17 @@ func ServeRemoval(ctx context.Context, path string, keep, confirm bool, in io.Re
 type remoteRemoval struct {
 	master sshmux.Master
 	path   string
-	keep   bool
+	action BranchAction
 }
 
 // PlanRemoteRemoval pins confirmation to the same checkout and SSH master
 // without reserving a channel while the user reviews the plan.
-func PlanRemoteRemoval(ctx context.Context, master sshmux.Master, item Info, keep bool) (Removal, error) {
+func PlanRemoteRemoval(ctx context.Context, master sshmux.Master, item Info, action BranchAction) (Removal, error) {
 	if item.Host == "" || item.Host != master.Host {
 		return Removal{}, fmt.Errorf("%w: worktree and SSH host differ", os.ErrInvalid)
 	}
 
-	r := remoteRemoval{master: master, path: item.Path, keep: keep}
+	r := remoteRemoval{master: master, path: item.Path, action: action}
 
 	return r.run(ctx, nil)
 }
@@ -190,7 +189,7 @@ func (r *remoteRemoval) run(ctx context.Context, approved *Removal) (Removal, er
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	args := []string{"remove", "--json"}
+	args := []string{"remove", "--json", "--branch", string(r.action)}
 	if approved == nil {
 		args = append(args, "--dry-run")
 	} else {
@@ -202,10 +201,6 @@ func (r *remoteRemoval) run(ctx context.Context, approved *Removal) (Removal, er
 		defer func() { _ = host.Close() }()
 
 		args = append(args, "--yes")
-	}
-
-	if r.keep {
-		args = append(args, "--branch=keep")
 	}
 
 	prefixes, err := remote.TerminalPrefixes(ctx, r.master.Host, r.path)

@@ -62,7 +62,7 @@ func TestRemoteCreateFromDirtyWorktree(t *testing.T) {
 	master := remoteCLI(t)
 	options := worktree.CreateOptions{Directory: source, Name: "side", Base: "main", NoTmux: true}
 
-	item, _, err := worktree.CreateRemote(t.Context(), master, options)
+	item, err := worktree.CreateRemote(t.Context(), master, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,14 +108,14 @@ func TestRemoteRemovalRequiresFreshApproval(t *testing.T) {
 
 	testgit.Run(t, path, "commit", "--allow-empty", "-m", "Unmerged work")
 
-	if _, err := worktree.PlanRemoteRemoval(t.Context(), master, item, false); !errors.Is(err, git.ErrNotMerged) {
+	if _, err := worktree.PlanRemoteRemoval(t.Context(), master, item, worktree.DeleteMerged); !errors.Is(err, git.ErrNotMerged) {
 		t.Fatalf("picker must offer to keep the branch: %v", err)
 	}
 
 	keep := func() worktree.Removal {
 		t.Helper()
 
-		plan, err := worktree.PlanRemoteRemoval(t.Context(), master, item, true)
+		plan, err := worktree.PlanRemoteRemoval(t.Context(), master, item, worktree.KeepBranch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,11 +201,11 @@ func TestRemovalRequiresForceForUnmergedBranch(t *testing.T) {
 	testgit.Run(t, path, "commit", "--allow-empty", "-m", "Unmerged work")
 	item := worktree.Info{Path: path}
 
-	if _, err := worktree.PlanRemoval(t.Context(), item, false); !errors.Is(err, git.ErrNotMerged) {
+	if _, err := worktree.PlanRemoval(t.Context(), item, worktree.DeleteMerged); !errors.Is(err, git.ErrNotMerged) {
 		t.Fatalf("unmerged branch without force: %v", err)
 	}
 
-	plan, err := worktree.PlanRemovalWithBranchOptions(t.Context(), item, false, true)
+	plan, err := worktree.PlanRemoval(t.Context(), item, worktree.ForceDelete)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestRemovalRequiresForceForUnmergedBranch(t *testing.T) {
 func planRemoval(t *testing.T, path string) worktree.Removal {
 	t.Helper()
 
-	plan, err := worktree.PlanRemoval(t.Context(), worktree.Info{Path: path}, false)
+	plan, err := worktree.PlanRemoval(t.Context(), worktree.Info{Path: path}, worktree.DeleteMerged)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,9 +261,9 @@ func TestRemovalPreservesUnmergedDetachedCommit(t *testing.T) {
 	testgit.Run(t, path, "commit", "--allow-empty", "-m", "Unmerged detached work")
 	commit := testgit.Run(t, path, "rev-parse", "HEAD")
 
-	for _, keepBranch := range []bool{false, true} {
-		if _, err := worktree.PlanRemoval(t.Context(), worktree.Info{Path: path}, keepBranch); !errors.Is(err, worktree.ErrUnmergedDetached) {
-			t.Fatalf("unmerged detached checkout (keep branch: %v): %v", keepBranch, err)
+	for _, action := range []worktree.BranchAction{worktree.DeleteMerged, worktree.KeepBranch, worktree.ForceDelete} {
+		if _, err := worktree.PlanRemoval(t.Context(), worktree.Info{Path: path}, action); !errors.Is(err, worktree.ErrUnmergedDetached) {
+			t.Fatalf("unmerged detached checkout (%s): %v", action, err)
 		}
 	}
 

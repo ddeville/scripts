@@ -35,7 +35,6 @@ type removeForm struct {
 type (
 	createdMsg struct {
 		item worktree.Info
-		id   string
 		err  error
 	}
 	plannedMsg struct {
@@ -266,9 +265,9 @@ func (m *Model) submitCreate(ctx context.Context) tea.Cmd {
 				return createdMsg{err: err}
 			}
 
-			item, id, err := worktree.CreateRemote(ctx, master, options)
+			item, err := worktree.CreateRemote(ctx, master, options)
 
-			return createdMsg{item: item, id: id, err: err}
+			return createdMsg{item: item, err: err}
 		})
 	}
 
@@ -278,8 +277,8 @@ func (m *Model) submitCreate(ctx context.Context) tea.Cmd {
 	}
 
 	return m.tasks.Track(func() tea.Msg {
-		item, id, err := worktree.Create(ctx, m.root, options)
-		return createdMsg{item: item, id: id, err: err}
+		item, err := worktree.Create(ctx, m.root, options)
+		return createdMsg{item: item, err: err}
 	})
 }
 
@@ -294,8 +293,8 @@ func (m *Model) created(msg createdMsg) tea.Cmd {
 	switch {
 	case msg.err != nil:
 		m.notice = msg.err.Error()
-	case msg.id != "":
-		return func() tea.Msg { return OpenSessionMsg{ID: msg.id} }
+	case msg.item.Session.ID != "":
+		return func() tea.Msg { return OpenSessionMsg{ID: msg.item.Session.ID} }
 	case msg.item.Host != "":
 		m.notice = "Created " + msg.item.Location()
 	default:
@@ -325,24 +324,29 @@ func (m *Model) planRemove(ctx context.Context) tea.Cmd {
 	m.planVersion++
 	m.remove.checking = true
 	m.updateRemovalDetails()
-	item, keep, version := m.remove.item, m.remove.keepBranch, m.planVersion
+	item, version := m.remove.item, m.planVersion
 
-	return func() tea.Msg {
-		if item.Host != "" {
-			master, err := agents.RemoteMaster(ctx, item.Host)
-			if err != nil {
-				return plannedMsg{version: version, err: err}
-			}
+	action := worktree.DeleteMerged
+	if m.remove.keepBranch {
+		action = worktree.KeepBranch
+	}
 
-			plan, err := worktree.PlanRemoteRemoval(ctx, master, item, keep)
-
-			return plannedMsg{plan: plan, version: version, err: err}
+	return m.tasks.Track(func() tea.Msg {
+		msg := plannedMsg{version: version}
+		if item.Host == "" {
+			msg.plan, msg.err = worktree.PlanRemoval(ctx, item, action)
+			return msg
 		}
 
-		plan, err := worktree.PlanRemoval(ctx, item, keep)
+		master, err := agents.RemoteMaster(ctx, item.Host)
+		if err != nil {
+			return plannedMsg{version: version, err: err}
+		}
 
-		return plannedMsg{plan: plan, version: version, err: err}
-	}
+		msg.plan, msg.err = worktree.PlanRemoteRemoval(ctx, master, item, action)
+
+		return msg
+	})
 }
 
 func (m *Model) removeKey(ctx context.Context, msg tea.KeyPressMsg) tea.Cmd {

@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/ddeville/scripts/tools/internal/git"
-	"github.com/ddeville/scripts/tools/internal/session/bridge"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/zmx"
 )
@@ -157,6 +156,16 @@ func inspect(ctx context.Context, path string) (Info, string, error) {
 	return item, main, nil
 }
 
+// BranchAction is the policy for the checked-out branch after removal.
+type BranchAction string
+
+// ForceDelete is available only through an explicit wt remove invocation.
+const (
+	DeleteMerged BranchAction = "delete-merged"
+	KeepBranch   BranchAction = "keep"
+	ForceDelete  BranchAction = "force-delete"
+)
+
 // Removal records the checkout, branch, and sessions reviewed before deletion.
 type Removal struct {
 	Worktree   Info           `json:"worktree"`
@@ -167,22 +176,30 @@ type Removal struct {
 	MainPath   string         `json:"main_path"`
 	Head       string         `json:"head"`
 
-	remote      *remoteRemoval
-	branchBase  string
-	forceBranch bool
+	remote     *remoteRemoval
+	branchBase string
+	action     BranchAction
 }
 
-// PlanRemoval checks that a worktree is clean and its commits will be preserved.
-func PlanRemoval(ctx context.Context, item Info, keepBranch bool) (Removal, error) {
-	return PlanRemovalWithBranchOptions(ctx, item, keepBranch, false)
+// PlanRemoval checks a checkout on this machine and finds the sessions to close.
+func PlanRemoval(ctx context.Context, item Info, action BranchAction) (Removal, error) {
+	if item.Host != "" {
+		return Removal{}, fmt.Errorf("%w: cannot remove %s locally", os.ErrInvalid, item.Location())
+	}
+
+	plan, err := planCheckoutRemoval(ctx, item.Path, action)
+	if err != nil {
+		return Removal{}, err
+	}
+
+	if err := plan.findSessions(ctx); err != nil {
+		return Removal{}, err
+	}
+
+	return plan, nil
 }
 
-// PlanRemovalWithBranchOptions can skip the merge check for a named branch.
-func PlanRemovalWithBranchOptions(ctx context.Context, item Info, keepBranch, forceBranch bool) (Removal, error) {
-	return planRemoval(ctx, item.Path, keepBranch, forceBranch, nil)
-}
-
-func planRemoval(ctx context.Context, path string, keepBranch, forceBranch bool, prefixes []string) (Removal, error) {
+func planCheckoutRemoval(ctx context.Context, path string, action BranchAction) (Removal, error) {
 	item, main, err := inspect(ctx, path)
 	if err != nil {
 		return Removal{}, err
@@ -202,23 +219,27 @@ func planRemoval(ctx context.Context, path string, keepBranch, forceBranch bool,
 		return Removal{}, fmt.Errorf("read branch: %w", err)
 	}
 
-	plan := Removal{Worktree: item, MainPath: main, Branch: branch}
+	plan := Removal{Worktree: item, MainPath: main, Branch: branch, action: action}
 
 	plan.Head, err = git.ResolveCommit(ctx, item.Path, "HEAD")
 	if err != nil {
 		return Removal{}, fmt.Errorf("read worktree HEAD: %w", err)
 	}
 
-	switch {
-	case branch == "":
+	if branch == "" {
 		if err := git.CheckMerged(ctx, main, plan.Head, "HEAD"); err != nil {
 			return Removal{}, fmt.Errorf("%w: %w", ErrUnmergedDetached, err)
 		}
-	case keepBranch:
+
+		return plan, nil
+	}
+
+	switch action {
+	case KeepBranch:
 		plan.KeptBranch, plan.Branch = branch, ""
-	case forceBranch:
-		plan.forceBranch = true
-	default:
+	case ForceDelete:
+		return plan, nil
+	case DeleteMerged:
 		plan.branchBase, err = git.BranchDeletionBase(ctx, main, branch)
 		if errors.Is(err, git.ErrNotMerged) {
 			return Removal{}, fmt.Errorf("%w; use --branch=keep to retain it or --branch=force-delete to delete it", err)
@@ -227,33 +248,8 @@ func planRemoval(ctx context.Context, path string, keepBranch, forceBranch bool,
 		if err != nil {
 			return Removal{}, fmt.Errorf("check branch deletion: %w", err)
 		}
-	}
-
-	if prefixes == nil && bridge.Configured() {
-		prefixes, err = workspacePrefixes(ctx, item.Path)
-		if err != nil {
-			return Removal{}, err
-		}
-	}
-
-	if prefixes != nil {
-		plan.Terminals, err = zmx.LocalTerminals(ctx, prefixes)
-		if err != nil {
-			return Removal{}, fmt.Errorf("find workspace terminals: %w", err)
-		}
-
-		return plan, nil
-	}
-
-	sessions, err := tmux.ListSessions(ctx)
-	if err != nil {
-		return Removal{}, fmt.Errorf("list sessions: %w", err)
-	}
-
-	for _, session := range sessions {
-		if session.Remote == "" && session.Path == item.Path {
-			plan.Sessions = append(plan.Sessions, session)
-		}
+	default:
+		return Removal{}, fmt.Errorf("%w: unknown branch action %q", os.ErrInvalid, action)
 	}
 
 	return plan, nil
@@ -266,7 +262,7 @@ func Remove(ctx context.Context, plan Removal) error {
 		return err
 	}
 
-	current, err := PlanRemovalWithBranchOptions(ctx, plan.Worktree, plan.Branch == "", plan.forceBranch)
+	current, err := PlanRemoval(ctx, plan.Worktree, plan.action)
 	if err != nil {
 		return err
 	}
@@ -274,9 +270,9 @@ func Remove(ctx context.Context, plan Removal) error {
 	return current.apply(ctx, plan)
 }
 
-func (current Removal) apply(ctx context.Context, plan Removal) error {
+func (current *Removal) apply(ctx context.Context, plan Removal) error {
 	if current.Worktree.Path != plan.Worktree.Path || current.MainPath != plan.MainPath || current.Head != plan.Head ||
-		current.Worktree.Branch != plan.Worktree.Branch || current.Branch != plan.Branch ||
+		current.Worktree.Branch != plan.Worktree.Branch || current.Branch != plan.Branch || current.KeptBranch != plan.KeptBranch ||
 		!slices.Equal(current.Sessions, plan.Sessions) || !slices.Equal(current.Terminals, plan.Terminals) {
 		return fmt.Errorf("%w: worktree or sessions changed; run remove again", os.ErrInvalid)
 	}
@@ -288,7 +284,7 @@ func (current Removal) apply(ctx context.Context, plan Removal) error {
 	var cleanupErrors []error
 
 	if current.Branch != "" {
-		if err := git.DeleteBranch(ctx, current.MainPath, current.Branch, current.branchBase, current.forceBranch); err != nil {
+		if err := git.DeleteBranch(ctx, current.MainPath, current.Branch, current.branchBase, current.action == ForceDelete); err != nil {
 			cleanupErrors = append(cleanupErrors, err)
 		}
 	}
