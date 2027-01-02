@@ -82,12 +82,18 @@ before=$(ssh fixture 'readlink -f .local/bin/codex .config/nvim .local/bin/workt
 bootstrap install >/dev/null
 [[ $(ssh fixture 'readlink -f .local/bin/codex .config/nvim .local/bin/worktree') == "$before" ]]
 
-echo "Repairing a missing managed link"
-ssh fixture 'unlink .config/ripgrep'
+echo "Repairing a stale tool and a missing managed link"
+ssh fixture 'sh -e' <<'EOF'
+unlink .config/ripgrep
+# Simulate an older build of the same tag. The binary still passes --version.
+cd "$(dirname "$(readlink -f .local/bin/jq)")/.."
+sed -i "s/sha256:[a-f0-9]*/sha256:$(printf '%064d' 0)/" release.json
+EOF
 if bootstrap check >/dev/null 2>"$root/check"; then
-  echo "Check missed the deleted ripgrep config link" >&2
+  echo "Check missed installation drift" >&2
   exit 1
 fi
+grep -q '^jq ' "$root/check"
 grep -q 'ripgrep-config' "$root/check"
 bootstrap install >/dev/null
 bootstrap check >/dev/null

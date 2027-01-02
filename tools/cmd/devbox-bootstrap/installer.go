@@ -23,19 +23,6 @@ type installer struct {
 
 var errCheck = errors.New("check")
 
-func (i *installer) managedTools(tools []tool.Spec) []string {
-	var names []string
-
-	for _, t := range tools {
-		target, err := install.Open(i.home, t)
-		if err == nil && target.Managed() {
-			names = append(names, t.Name)
-		}
-	}
-
-	return names
-}
-
 type activate func(devtools.Receipt, string) error
 
 func (i *installer) inspect(ctx context.Context, pkg install.Package) (install.Status, activate, error) {
@@ -73,13 +60,20 @@ func checked(pkg install.Package, status install.Status) (string, error) {
 	return version + " installed", nil
 }
 
-func (i *installer) runTool(ctx context.Context, t tool.Spec, opts options) (string, error) {
+func (i *installer) runTool(ctx context.Context, t tool.Spec, pin devtools.Receipt, opts options) (string, error) {
 	status, activate, err := i.inspect(ctx, t)
 	if err != nil {
 		return "", err
 	}
 
-	if opts.check || (status.Problem == "" && !opts.update) {
+	if status.Problem == "" && status.Receipt != pin {
+		status.Problem = fmt.Sprintf("installed %s, locked %s", status.Receipt.Tag, pin.Tag)
+		if status.Receipt.Tag == pin.Tag {
+			status.Problem = "installed digest differs from lockfile"
+		}
+	}
+
+	if opts.check || status.Problem == "" {
 		return checked(t, status)
 	}
 
@@ -90,26 +84,18 @@ func (i *installer) runTool(ctx context.Context, t tool.Spec, opts options) (str
 		}
 	}
 
-	a, err := i.downloads.Resolve(ctx, t)
+	path, err := i.downloads.Fetch(ctx, t, pin)
 	if err != nil {
-		return "", fmt.Errorf("resolve release: %w", err)
-	}
-
-	if status.Problem == "" && status.Receipt == a.Receipt {
-		return a.Version + " up to date", nil
-	}
-
-	if err := i.downloads.Fetch(ctx, a); err != nil {
 		return "", fmt.Errorf("fetch release: %w", err)
 	}
 
-	if err := activate(a.Receipt, a.Path); err != nil {
+	if err := activate(pin, path); err != nil {
 		return "", fmt.Errorf("install tool: %w", err)
 	}
 
-	a.PruneCache()
+	download.PruneCache(path)
 
-	return "installed " + a.Version, nil
+	return checked(t, install.Status{Receipt: pin})
 }
 
 func (i *installer) runConfig(ctx context.Context, spec config.Spec, files bundle.Files, opts options) (string, error) {

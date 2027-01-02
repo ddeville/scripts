@@ -46,12 +46,12 @@ func ReadReceipt(path string) (Receipt, error) {
 
 // WriteReceipt publishes the artifact metadata atomically.
 func (r Receipt) WriteReceipt(path string) error {
-	return writeFile(path, func(w io.Writer) error { return json.NewEncoder(w).Encode(r) })
+	return WriteFile(path, func(w io.Writer) error { return json.NewEncoder(w).Encode(r) })
 }
 
 // SaveArtifact writes an artifact only if it matches the receipt.
 func (r Receipt) SaveArtifact(path string, src io.Reader) error {
-	return writeFile(path, func(w io.Writer) error { return r.Verify(src, w) })
+	return WriteFile(path, func(w io.Writer) error { return r.Verify(src, w) })
 }
 
 // Verify checks the receipt digest while copying src to dst.
@@ -68,7 +68,8 @@ func (r Receipt) Verify(src io.Reader, dst io.Writer) error {
 	return nil
 }
 
-func writeFile(path string, write func(io.Writer) error) error {
+// WriteFile atomically publishes a lockfile, receipt or verified artifact.
+func WriteFile(path string, write func(io.Writer) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create directory: %w", err)

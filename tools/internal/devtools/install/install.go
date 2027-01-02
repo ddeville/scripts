@@ -70,11 +70,6 @@ func Open(home string, pkg Package) (*Target, error) {
 	return target, nil
 }
 
-// Managed also includes broken links that an update can repair.
-func (i *Target) Managed() bool {
-	return i.current != ""
-}
-
 // Status distinguishes repairable problems from commands we don't own.
 type Status struct {
 	Receipt devtools.Receipt `json:"receipt"`
@@ -99,7 +94,7 @@ func Inspect(ctx context.Context, home string, pkg Package) (*Target, Status, er
 }
 
 func (i *Target) check(ctx context.Context) (devtools.Receipt, error) {
-	if !i.Managed() {
+	if i.current == "" {
 		return devtools.Receipt{}, errMissing
 	}
 
