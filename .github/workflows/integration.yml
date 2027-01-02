@@ -10,8 +10,6 @@ on:
       - bin/linux/**
       - config/common/**
       - config/linux/**
-  schedule:
-    - cron: "23 10 * * *"
   workflow_dispatch:
 
 permissions:
