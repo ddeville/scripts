@@ -86,6 +86,7 @@ type serverConn struct{ net.Conn }
 // ttrpc v1.2.10 logs a read timeout and waits for server shutdown. Treat
 // the deadline as EOF so it releases this connection while the pane lives.
 // https://github.com/containerd/ttrpc/blob/v1.2.10/server.go#L553-L567
+// See https://github.com/containerd/ttrpc/pull/217 for the proposed fix.
 func (c serverConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if errors.Is(err, os.ErrDeadlineExceeded) {
