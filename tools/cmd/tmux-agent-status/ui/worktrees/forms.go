@@ -313,11 +313,6 @@ func (m *Model) BeginRemove(ctx context.Context) tea.Cmd {
 		return nil
 	}
 
-	if item.Host != "" {
-		m.notice = "Remote worktree removal is not supported."
-		return nil
-	}
-
 	m.remove, m.notice = &removeForm{item: item, view: panel.NewViewport()}, ""
 
 	return m.planRemove(ctx)
@@ -330,7 +325,19 @@ func (m *Model) planRemove(ctx context.Context) tea.Cmd {
 	item, keep, version := m.remove.item, m.remove.keepBranch, m.planVersion
 
 	return func() tea.Msg {
+		if item.Host != "" {
+			master, err := agents.RemoteMaster(ctx, item.Host)
+			if err != nil {
+				return plannedMsg{version: version, err: err}
+			}
+
+			plan, err := worktree.PlanRemoteRemoval(ctx, master, item, keep)
+
+			return plannedMsg{plan: plan, version: version, err: err}
+		}
+
 		plan, err := worktree.PlanRemoval(ctx, item, keep)
+
 		return plannedMsg{plan: plan, version: version, err: err}
 	}
 }
@@ -378,9 +385,12 @@ func (m *Model) removed(msg removedMsg) tea.Cmd {
 	m.remove = nil
 
 	m.notice = "Removed " + msg.plan.Worktree.Name
-	if msg.err != nil {
+	switch {
+	case msg.err != nil:
 		m.notice = msg.err.Error()
-	} else if m.source == msg.plan.Worktree.Path || strings.HasPrefix(m.source, msg.plan.Worktree.Path+string(filepath.Separator)) {
+	case msg.plan.Worktree.Host != "":
+		m.notice = "Removed " + msg.plan.Worktree.Location()
+	case m.source == msg.plan.Worktree.Path || strings.HasPrefix(m.source, msg.plan.Worktree.Path+string(filepath.Separator)):
 		m.source = msg.plan.MainPath
 	}
 

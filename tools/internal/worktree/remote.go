@@ -6,15 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"time"
 
 	"github.com/ddeville/scripts/tools/internal/session/lock"
 	"github.com/ddeville/scripts/tools/internal/session/remote"
-	"github.com/ddeville/scripts/tools/internal/shell"
 	"github.com/ddeville/scripts/tools/internal/sshmux"
 	"github.com/ddeville/scripts/tools/internal/tmux"
+	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
 var errMissingWorktree = errors.New("worktree is missing from the remote PATH. Install it with devbox-bootstrap")
@@ -75,7 +76,7 @@ func createRemoteWorktree(ctx context.Context, master sshmux.Master, root string
 	args = append(args, "--", options.Name)
 
 	var item Info
-	if err := runRemote(ctx, master, &item, args...); err != nil {
+	if err := runRemote(ctx, master, nil, &item, args...); err != nil {
 		return Info{}, fmt.Errorf("%s: %w", master.Host, err)
 	}
 
@@ -91,7 +92,7 @@ func DiscoverRemote(ctx context.Context, master sshmux.Master) ([]Info, error) {
 	defer cancel()
 
 	var items []Info
-	if err := runRemote(ctx, master, &items, "list", "--no-tmux", "--json"); err != nil {
+	if err := runRemote(ctx, master, nil, &items, "list", "--no-tmux", "--json"); err != nil {
 		return nil, err
 	}
 
@@ -103,16 +104,16 @@ func DiscoverRemote(ctx context.Context, master sshmux.Master) ([]Info, error) {
 }
 
 // Release the source connection lock before remote.Open takes any workspace locks.
-func runRemote(ctx context.Context, master sshmux.Master, result any, args ...string) error {
+func runRemote(ctx context.Context, master sshmux.Master, input io.Reader, result any, args ...string) error {
 	conn, err := lock.Connection(ctx, master)
 	if err != nil {
 		return fmt.Errorf("lock SSH connection: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 
-	command := shell.RemoteScript(`exec worktree "$@"`, args...)
+	command := zmx.Command(`exec worktree "$@"`, args...)
 
-	out, err := master.Output(ctx, command)
+	out, err := master.Output(ctx, command, input)
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 127 {
 			return errMissingWorktree

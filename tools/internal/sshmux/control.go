@@ -32,12 +32,12 @@ func (d Master) HasSpareSession(ctx context.Context) bool {
 	return d.managementCommand(ctx, "true").Run() == nil
 }
 
-// Output runs a short management command on the existing master.
-func (d Master) Output(ctx context.Context, command string) ([]byte, error) {
+// Output runs a short management command on the existing master with optional input.
+func (d Master) Output(ctx context.Context, command string, input io.Reader) ([]byte, error) {
 	var stderr diagnostic
 
 	cmd := d.managementCommand(ctx, command)
-	cmd.Stderr = &stderr
+	cmd.Stdin, cmd.Stderr = input, &stderr
 
 	out, err := cmd.Output()
 	if err != nil {

@@ -10,7 +10,6 @@ import (
 	"github.com/ddeville/scripts/tools/internal/session/bridge"
 	"github.com/ddeville/scripts/tools/internal/session/remote"
 	"github.com/ddeville/scripts/tools/internal/tmux"
-	"github.com/ddeville/scripts/tools/internal/zmx"
 )
 
 type sessionOptions struct {
@@ -23,7 +22,7 @@ func sessionName(item Info) string {
 	return strings.NewReplacer(".", "_", ":", "_").Replace(item.Repo + "-" + item.Name)
 }
 
-func workspaceTerminals(ctx context.Context, path string) (zmx.Terminals, error) {
+func workspacePrefixes(ctx context.Context, path string) ([]string, error) {
 	client, err := bridge.Dial(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("contact workstation: %w", err)
@@ -35,12 +34,7 @@ func workspaceTerminals(ctx context.Context, path string) (zmx.Terminals, error)
 		return nil, fmt.Errorf("look up workspace: %w", err)
 	}
 
-	ids, err := zmx.LocalTerminals(ctx, reply.GetTerminalPrefixes())
-	if err != nil {
-		return nil, fmt.Errorf("find workspace terminals: %w", err)
-	}
-
-	return ids, nil
+	return reply.GetTerminalPrefixes(), nil
 }
 
 // MatchSession matches canonical checkout paths, preferring the usual session name.

@@ -81,7 +81,8 @@ func NewID(prefix, role string) string {
 	return prefix + role + "-" + rand.Text()[:13]
 }
 
-func command(script string, args ...string) string {
+// Command runs a remote script with the workspace terminals' socket directory.
+func Command(script string, args ...string) string {
 	// The login's XDG_RUNTIME_DIR can disappear when SSH disconnects.
 	const setup = `unset ZMX_SESSION ZMX_SESSION_PREFIX
 export ZMX_DIR="${ZMX_DIR:-$HOME/.cache/tm-zmx}" ZMX_DIR_MODE=0700 ZMX_LOG_MODE=0600
@@ -107,12 +108,12 @@ while :; do
     read -r next || break
 done`
 
-	return command(script, request)
+	return Command(script, request)
 }
 
 // Stop returns the inventory even if the terminal ended during a disconnect.
 func Stop(id string) string {
-	return command(`zmx kill "$1" >/dev/null || :
+	return Command(`zmx kill "$1" >/dev/null || :
 zmx list
 printf '\000'`, id)
 }
@@ -138,5 +139,5 @@ fi
 printf '\000'
 zmx attach "$id" "$@"`
 
-	return command(script, append([]string{id, dir}, program...)...)
+	return Command(script, append([]string{id, dir}, program...)...)
 }
