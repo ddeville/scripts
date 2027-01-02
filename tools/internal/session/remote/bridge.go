@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 
 	"github.com/ddeville/scripts/tools/internal/session/bridge"
 	"github.com/ddeville/scripts/tools/internal/shell"
+	"github.com/ddeville/scripts/tools/internal/tmux"
 )
 
 // Each pane takes a copy of the management channel's setup and supplies its
@@ -77,7 +79,7 @@ func (s *paneStartup) forwardBridge(ctx context.Context, p pane, command string)
 	local := filepath.Join(filepath.Dir(p.master.Socket), name)
 	remote := path.Join(s.bridgeDir, name)
 
-	server, err := bridge.Listen(ctx, local)
+	server, err := bridge.Listen(ctx, local, paneBridge{source: p.target})
 	if err != nil {
 		return plain()
 	}
@@ -105,4 +107,47 @@ fi
 
 		cancel()
 	}
+}
+
+// The wrapper owns the SSH destination and the choice of tmux client.
+type paneBridge struct{ source tmux.Attachment }
+
+func (paneBridge) Ping(context.Context, *bridge.PingRequest) (*bridge.PingResponse, error) {
+	return &bridge.PingResponse{}, nil
+}
+
+func (b paneBridge) OpenWorkspace(ctx context.Context, req *bridge.OpenWorkspaceRequest) (*bridge.OpenWorkspaceResponse, error) {
+	if !path.IsAbs(req.GetPath()) {
+		return nil, fmt.Errorf("%w: expected an absolute workspace path", os.ErrInvalid)
+	}
+
+	agent, err := b.source.CurrentAgent(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read workspace agent: %w", err)
+	}
+
+	r := openRequest{path: req.GetPath(), agent: agent}
+	if req.ForkThreadId != nil {
+		r.options.Fork = &ForkOptions{Thread: req.GetForkThreadId()}
+	} else {
+		r.options.Resume = true
+	}
+
+	target, _, err := r.onHost(ctx, b.source.Host)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.GetSwitchClient() {
+		client, err := b.source.ActiveClient(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("opened %s but could not select a client for the source pane: %w", target.Name, err)
+		}
+
+		if err := tmux.SwitchSession(ctx, target.ID, client); err != nil {
+			return nil, fmt.Errorf("opened %s but could not switch to it: %w", target.Name, err)
+		}
+	}
+
+	return &bridge.OpenWorkspaceResponse{SessionId: target.ID}, nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ddeville/scripts/tools/internal/session/bridge"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/worktree"
 )
@@ -86,6 +88,11 @@ With no target, use the current worktree.`,
 				return fmt.Errorf("resolve worktree: %w", err)
 			}
 
+			if bridge.Configured() {
+				_, err := openOnWorkstation(cmd.Context(), item.Path, nil, !noSwitch)
+				return err
+			}
+
 			id, err := worktree.Open(cmd.Context(), item)
 			if err != nil {
 				return fmt.Errorf("open session: %w", err)
@@ -102,6 +109,23 @@ With no target, use the current worktree.`,
 	cmd.Flags().BoolVar(&noSwitch, "no-switch", false, "prepare the tmux session without switching or attaching")
 
 	return cmd
+}
+
+func openOnWorkstation(ctx context.Context, path string, fork *string, switchClient bool) (string, error) {
+	client, err := bridge.Dial(ctx)
+	if err != nil {
+		return "", fmt.Errorf("contact workstation: %w", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	reply, err := client.OpenWorkspace(ctx, &bridge.OpenWorkspaceRequest{
+		Path: path, ForkThreadId: fork, SwitchClient: switchClient,
+	})
+	if err != nil {
+		return "", fmt.Errorf("open workstation session: %w", err)
+	}
+
+	return reply.GetSessionId(), nil
 }
 
 func target(args []string) string {

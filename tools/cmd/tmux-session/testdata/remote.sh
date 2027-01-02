@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Exercise the built CLI with real local tmux and zmx. SSH runs over a pipe.
+# Exercise the built CLI with real local Git, tmux and zmx. SSH runs over a pipe.
 # Run from tools/ in Fish on Linux with tmux, ssh, sshd and zmx on PATH.
 #   set build_dir (mktemp -d)
 #   go build -o "$build_dir/" ./cmd/tmux-session ./cmd/tmux-remote-pane
@@ -17,6 +17,7 @@ zmx=$(command -v zmx)
 root=$(mktemp -d /tmp/tm-test.XXXXXXXX)
 go build -o "$root/fork" ./cmd/tmux-session/testdata/fork.go
 go build -o "$root/bridge-ping" ./cmd/tmux-session/testdata/bridge.go
+go build -o "$root/worktree" ./cmd/worktree
 unset TMUX TMUX_PANE TMUX_SSH_AUTH_SOCK SSH_AUTH_SOCK SSH_CONNECTION TM_REMOTE_WORKSPACE TM_BRIDGE_SOCKET ZMX_SESSION ZMX_SESSION_PREFIX
 export HOME="$root/client" TMUX_TMPDIR="$root/client" SHELL=/bin/sh TERM=xterm-256color
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" ZMX_DIR="$root/zmx"
@@ -291,6 +292,27 @@ local_open
 local_open >"$root/result"
 grep -q '^Reusing tmux session: r/other-2$' "$root/result"
 [[ -z $(tmux display-message -p -t r/other-2 '#{TM_REMOTE_WORKSPACE}') ]]
+
+# A shell moved to a local session still opens worktrees on its original host.
+# Create in the background, then switch the attached client to the same session.
+git init -q -b master "$root/server/project"
+GIT_CONFIG_GLOBAL=/dev/null git -C "$root/server/project" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m initial
+wt="$root/worktree --root $root/trees"
+tmux send-keys -t "$repo" "env CODEX_THREAD_ID=$thread $wt create --json --fork=current side >$root/created" Enter
+wait_for test -s "$root/created"
+side=$(tmux display-message -p -t r/side '#{session_id}')
+grep -Fq "\"id\":\"$side\"" "$root/created"
+wait_for grep -Fxq "$root/trees/project/side" "$root/server/forks"
+[[ $(tmux display-message -p -t r/side '#{@tm_host} #{@tm_agent}') == "fixture \"$root/a new agent\"" ]]
+
+mkfifo "$root/input"
+exec 7<>"$root/input"
+tmux -C attach-session -t "$repo" <&7 >"$root/client.log" &
+viewing() { [[ $(tmux list-clients -F '#{pane_id}') == "$1" ]]; }
+wait_for viewing "$repo"
+tmux send-keys -t "$repo" "$wt open side" Enter
+switched() { [[ $(tmux list-clients -F '#{session_id}') == "$side" ]]; }
+wait_for switched
 
 # The new workspace must keep its management channel open during pane startup.
 configure host 1 empty

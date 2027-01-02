@@ -18,7 +18,7 @@ func TestIdleConnectionCloses(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "bridge")
 
-	server, err := bridge.Listen(t.Context(), path)
+	server, err := bridge.Listen(t.Context(), path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

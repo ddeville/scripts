@@ -15,16 +15,21 @@ import (
 	"github.com/containerd/ttrpc"
 )
 
-//go:generate protoc --go_out=paths=source_relative:. --go-ttrpc_out=paths=source_relative:. bridge.proto
+//go:generate protoc --experimental_allow_proto3_optional --go_out=paths=source_relative:. --go-ttrpc_out=paths=source_relative:. bridge.proto
 
 const (
 	// SocketEnv names the stable Unix socket in the remote shell.
-	SocketEnv = "TM_BRIDGE_SOCKET"
-	timeout   = 5 * time.Second
+	SocketEnv      = "TM_BRIDGE_SOCKET"
+	connectTimeout = 5 * time.Second
+	// Workspace startup can take 50 seconds, plus SSH cleanup.
+	requestTimeout = time.Minute
 )
 
 // ErrUnavailable means the shell was started without a workstation bridge.
 var ErrUnavailable = errors.New(SocketEnv + " is not set")
+
+// Configured reports whether this terminal was given a workstation socket.
+func Configured() bool { return os.Getenv(SocketEnv) != "" }
 
 // Client is a short-lived connection to the current pane wrapper.
 type Client struct {
@@ -40,12 +45,12 @@ func Dial(ctx context.Context) (*Client, error) {
 		return nil, ErrUnavailable
 	}
 
-	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "unix", path)
+	conn, err := (&net.Dialer{Timeout: connectTimeout}).DialContext(ctx, "unix", path)
 	if err != nil {
 		return nil, fmt.Errorf("connect to bridge: %w", err)
 	}
 
-	if err := setDeadline(conn); err != nil {
+	if err := setDeadline(conn, requestTimeout); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -56,13 +61,13 @@ func Dial(ctx context.Context) (*Client, error) {
 }
 
 // Listen serves the workstation end until the pane closes the returned server.
-func Listen(ctx context.Context, path string) (io.Closer, error) {
+func Listen(ctx context.Context, path string, service BridgeService) (io.Closer, error) {
 	server, err := ttrpc.NewServer(ttrpc.WithServerHandshaker(handshaker{}))
 	if err != nil {
 		return nil, fmt.Errorf("create bridge server: %w", err)
 	}
 
-	RegisterBridgeService(server, service{})
+	RegisterBridgeService(server, service)
 
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: path})
 	if err != nil {
@@ -74,38 +79,41 @@ func Listen(ctx context.Context, path string) (io.Closer, error) {
 	return server, nil
 }
 
-// Bound connections even when a client never sends a complete RPC.
+// Give idle peers a short deadline, then allow one bounded request.
 type handshaker struct{}
 
 func (handshaker) Handshake(_ context.Context, conn net.Conn) (net.Conn, any, error) {
-	return serverConn{conn}, nil, setDeadline(conn)
+	return &serverConn{Conn: conn}, nil, setDeadline(conn, connectTimeout)
 }
 
-type serverConn struct{ net.Conn }
+type serverConn struct {
+	net.Conn
+
+	started bool
+}
 
 // ttrpc v1.2.10 logs a read timeout and waits for server shutdown. Treat
 // the deadline as EOF so it releases this connection while the pane lives.
 // https://github.com/containerd/ttrpc/blob/v1.2.10/server.go#L553-L567
 // See https://github.com/containerd/ttrpc/pull/217 for the proposed fix.
-func (c serverConn) Read(p []byte) (int, error) {
+func (c *serverConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return n, io.EOF
 	}
 
-	return n, err //nolint:wrapcheck // Preserve io.EOF and the underlying connection errors.
+	if !c.started && n > 0 && err == nil {
+		c.started = true
+		err = setDeadline(c.Conn, requestTimeout)
+	}
+
+	return n, err
 }
 
-func setDeadline(conn net.Conn) error {
+func setDeadline(conn net.Conn, timeout time.Duration) error {
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return fmt.Errorf("set bridge deadline: %w", err)
 	}
 
 	return nil
-}
-
-type service struct{}
-
-func (service) Ping(context.Context, *PingRequest) (*PingResponse, error) {
-	return &PingResponse{}, nil
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ddeville/scripts/tools/internal/cli"
+	"github.com/ddeville/scripts/tools/internal/session/bridge"
 	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/worktree"
 )
@@ -48,8 +49,10 @@ func createCommand(options *settings) *cobra.Command {
 				}
 			}
 
+			onHost := cmd.Flags().Changed("host")
+			bridged := !onHost && !noTmux && bridge.Configured()
 			request := worktree.CreateOptions{
-				Directory: options.directory, Name: args[0], Base: base, Fork: thread, NoTmux: noTmux,
+				Directory: options.directory, Name: args[0], Base: base, Fork: thread, NoTmux: noTmux || bridged,
 			}
 
 			var (
@@ -58,7 +61,7 @@ func createCommand(options *settings) *cobra.Command {
 				err  error
 			)
 
-			if cmd.Flags().Changed("host") {
+			if onHost {
 				item, id, err = worktree.CreateOnHost(cmd.Context(), host, options.root, request)
 			} else {
 				item, id, err = worktree.Create(cmd.Context(), options.root, request)
@@ -66,6 +69,13 @@ func createCommand(options *settings) *cobra.Command {
 
 			if err != nil {
 				return fmt.Errorf("create workspace: %w", err)
+			}
+
+			if bridged {
+				id, err = openOnWorkstation(cmd.Context(), item.Path, &thread, !noSwitch && !asJSON)
+				if err != nil {
+					return fmt.Errorf("worktree created at %s, but session setup failed: %w", item.Path, err)
+				}
 			}
 
 			if asJSON {
@@ -79,7 +89,7 @@ func createCommand(options *settings) *cobra.Command {
 
 			cmd.Printf("Created worktree: %s\nBranch: %s\n", display(item.Location()), display(item.Branch))
 
-			if noTmux || noSwitch {
+			if noTmux || noSwitch || bridged {
 				return nil
 			}
 

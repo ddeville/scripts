@@ -93,15 +93,130 @@ func (*PingResponse) Descriptor() ([]byte, []int) {
 	return file_bridge_proto_rawDescGZIP(), []int{1}
 }
 
+type OpenWorkspaceRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The pane determines the SSH host. The path is absolute on that host.
+	Path string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	// Omit to resume. An empty string opens the fork picker.
+	ForkThreadId  *string `protobuf:"bytes,2,opt,name=fork_thread_id,json=forkThreadId,proto3,oneof" json:"fork_thread_id,omitempty"`
+	SwitchClient  bool    `protobuf:"varint,3,opt,name=switch_client,json=switchClient,proto3" json:"switch_client,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OpenWorkspaceRequest) Reset() {
+	*x = OpenWorkspaceRequest{}
+	mi := &file_bridge_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OpenWorkspaceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OpenWorkspaceRequest) ProtoMessage() {}
+
+func (x *OpenWorkspaceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OpenWorkspaceRequest.ProtoReflect.Descriptor instead.
+func (*OpenWorkspaceRequest) Descriptor() ([]byte, []int) {
+	return file_bridge_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *OpenWorkspaceRequest) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *OpenWorkspaceRequest) GetForkThreadId() string {
+	if x != nil && x.ForkThreadId != nil {
+		return *x.ForkThreadId
+	}
+	return ""
+}
+
+func (x *OpenWorkspaceRequest) GetSwitchClient() bool {
+	if x != nil {
+		return x.SwitchClient
+	}
+	return false
+}
+
+type OpenWorkspaceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OpenWorkspaceResponse) Reset() {
+	*x = OpenWorkspaceResponse{}
+	mi := &file_bridge_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OpenWorkspaceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OpenWorkspaceResponse) ProtoMessage() {}
+
+func (x *OpenWorkspaceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bridge_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OpenWorkspaceResponse.ProtoReflect.Descriptor instead.
+func (*OpenWorkspaceResponse) Descriptor() ([]byte, []int) {
+	return file_bridge_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *OpenWorkspaceResponse) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
 var File_bridge_proto protoreflect.FileDescriptor
 
 const file_bridge_proto_rawDesc = "" +
 	"\n" +
 	"\fbridge.proto\x12\tbridge.v1\"\r\n" +
 	"\vPingRequest\"\x0e\n" +
-	"\fPingResponse2A\n" +
+	"\fPingResponse\"\x8d\x01\n" +
+	"\x14OpenWorkspaceRequest\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12)\n" +
+	"\x0efork_thread_id\x18\x02 \x01(\tH\x00R\fforkThreadId\x88\x01\x01\x12#\n" +
+	"\rswitch_client\x18\x03 \x01(\bR\fswitchClientB\x11\n" +
+	"\x0f_fork_thread_id\"6\n" +
+	"\x15OpenWorkspaceResponse\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId2\x95\x01\n" +
 	"\x06Bridge\x127\n" +
-	"\x04Ping\x12\x16.bridge.v1.PingRequest\x1a\x17.bridge.v1.PingResponseB;Z9github.com/ddeville/scripts/tools/internal/session/bridgeb\x06proto3"
+	"\x04Ping\x12\x16.bridge.v1.PingRequest\x1a\x17.bridge.v1.PingResponse\x12R\n" +
+	"\rOpenWorkspace\x12\x1f.bridge.v1.OpenWorkspaceRequest\x1a .bridge.v1.OpenWorkspaceResponseB;Z9github.com/ddeville/scripts/tools/internal/session/bridgeb\x06proto3"
 
 var (
 	file_bridge_proto_rawDescOnce sync.Once
@@ -115,16 +230,20 @@ func file_bridge_proto_rawDescGZIP() []byte {
 	return file_bridge_proto_rawDescData
 }
 
-var file_bridge_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_bridge_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_bridge_proto_goTypes = []any{
-	(*PingRequest)(nil),  // 0: bridge.v1.PingRequest
-	(*PingResponse)(nil), // 1: bridge.v1.PingResponse
+	(*PingRequest)(nil),           // 0: bridge.v1.PingRequest
+	(*PingResponse)(nil),          // 1: bridge.v1.PingResponse
+	(*OpenWorkspaceRequest)(nil),  // 2: bridge.v1.OpenWorkspaceRequest
+	(*OpenWorkspaceResponse)(nil), // 3: bridge.v1.OpenWorkspaceResponse
 }
 var file_bridge_proto_depIdxs = []int32{
 	0, // 0: bridge.v1.Bridge.Ping:input_type -> bridge.v1.PingRequest
-	1, // 1: bridge.v1.Bridge.Ping:output_type -> bridge.v1.PingResponse
-	1, // [1:2] is the sub-list for method output_type
-	0, // [0:1] is the sub-list for method input_type
+	2, // 1: bridge.v1.Bridge.OpenWorkspace:input_type -> bridge.v1.OpenWorkspaceRequest
+	1, // 2: bridge.v1.Bridge.Ping:output_type -> bridge.v1.PingResponse
+	3, // 3: bridge.v1.Bridge.OpenWorkspace:output_type -> bridge.v1.OpenWorkspaceResponse
+	2, // [2:4] is the sub-list for method output_type
+	0, // [0:2] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name
@@ -135,13 +254,14 @@ func file_bridge_proto_init() {
 	if File_bridge_proto != nil {
 		return
 	}
+	file_bridge_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bridge_proto_rawDesc), len(file_bridge_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
