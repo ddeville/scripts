@@ -10,31 +10,48 @@ import (
 	"github.com/ddeville/scripts/tools/internal/session/bridge"
 	"github.com/ddeville/scripts/tools/internal/session/remote"
 	"github.com/ddeville/scripts/tools/internal/tmux"
+	"github.com/ddeville/scripts/tools/internal/zmx"
 )
-
-type sessionOptions struct {
-	Fork       string
-	ForkPicker bool
-	SourceDir  string
-}
 
 func sessionName(item Info) string {
 	return strings.NewReplacer(".", "_", ":", "_").Replace(item.Repo + "-" + item.Name)
 }
 
-func workspacePrefixes(ctx context.Context, path string) ([]string, error) {
-	client, err := bridge.Dial(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("contact workstation: %w", err)
-	}
-	defer func() { _ = client.Close() }()
+// An interactive devbox shell looks up its workspaces through the pane.
+// The picker's SSH command already has that lookup and calls findTerminals directly.
+func (p *Removal) findSessions(ctx context.Context) error {
+	if bridge.Configured() {
+		prefixes, err := bridge.TerminalPrefixes(ctx, p.Worktree.Path)
+		if err != nil {
+			return fmt.Errorf("look up workspace: %w", err)
+		}
 
-	reply, err := client.LookupWorkspace(ctx, &bridge.LookupWorkspaceRequest{Path: path})
-	if err != nil {
-		return nil, fmt.Errorf("look up workspace: %w", err)
+		return p.findTerminals(ctx, prefixes)
 	}
 
-	return reply.GetTerminalPrefixes(), nil
+	sessions, err := tmux.ListSessions(ctx)
+	if err != nil {
+		return fmt.Errorf("list sessions: %w", err)
+	}
+
+	for _, s := range sessions {
+		if s.Remote == "" && s.Path == p.Worktree.Path {
+			p.Sessions = append(p.Sessions, s)
+		}
+	}
+
+	return nil
+}
+
+func (p *Removal) findTerminals(ctx context.Context, prefixes []string) error {
+	ids, err := zmx.LocalTerminals(ctx, prefixes)
+	if err != nil {
+		return fmt.Errorf("find workspace terminals: %w", err)
+	}
+
+	p.Terminals = ids
+
+	return nil
 }
 
 // MatchSession matches canonical checkout paths, preferring the usual session name.
@@ -70,10 +87,10 @@ func Open(ctx context.Context, item Info) (string, error) {
 		return target.ID, nil
 	}
 
-	return ensureSession(ctx, item, sessionOptions{})
+	return ensureSession(ctx, item, nil)
 }
 
-func ensureSession(ctx context.Context, item Info, options sessionOptions) (string, error) {
+func ensureSession(ctx context.Context, item Info, create *CreateOptions) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -92,18 +109,17 @@ func ensureSession(ctx context.Context, item Info, options sessionOptions) (stri
 
 	name := tmux.AvailableName(sessions, sessionName(item))
 
-	command := []string{"codex", "resume"}
-	window := "repo"
-
-	if options.Fork != "" || options.ForkPicker {
-		command = session.CodexFork(item.Path, options.Fork, false)
-		window = "codex"
+	options := session.Options{
+		Name: name, Directory: item.Path, DisplayName: item.Name,
+		CodexCommand: []string{"codex", "resume"}, ActiveWindow: "repo",
+	}
+	if create != nil {
+		options.CodexCommand = session.CodexFork(item.Path, create.Fork, false)
+		options.CodexDirectory = create.Directory
+		options.ActiveWindow = "codex"
 	}
 
-	id, err := session.Create(ctx, session.Options{
-		Name: name, Directory: item.Path, DisplayName: item.Name,
-		CodexDirectory: options.SourceDir, CodexCommand: command, ActiveWindow: window,
-	})
+	id, err := session.Create(ctx, options)
 	if err != nil {
 		return "", fmt.Errorf("set up session: %w", err)
 	}

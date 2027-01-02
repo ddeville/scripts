@@ -35,7 +35,6 @@ type removeForm struct {
 type (
 	createdMsg struct {
 		item worktree.Info
-		id   string
 		err  error
 	}
 	plannedMsg struct {
@@ -63,17 +62,20 @@ func (m *Model) BeginCreate(id string, pending, fromTree bool) tea.Cmd {
 		form.inputs[i].CharLimit = 4096
 	}
 
-	source := m.source
-	if selected, ok := m.Selected(); fromTree && ok {
-		source, form.host = selected.Path, selected.Host
+	// A remote repo may have no row, or still be loading. A local row
+	// selected automatically in the meantime must not change the host.
+	source := m.remoteOrigin
+	if selected, ok := m.Selected(); fromTree && ok && (m.navigated || source.Host == "") {
+		source = selected
 
 		if m.navigated {
 			id, pending = "", false
 		}
 	}
 
+	form.host = source.Host
 	form.originPending = pending
-	form.inputs[1].SetValue(source)
+	form.inputs[1].SetValue(cmp.Or(source.Path, m.localDir))
 	form.inputs[2].SetValue("HEAD")
 	form.setWidth(m.width + 2)
 	m.create, m.notice = form, ""
@@ -263,20 +265,20 @@ func (m *Model) submitCreate(ctx context.Context) tea.Cmd {
 				return createdMsg{err: err}
 			}
 
-			item, id, err := worktree.CreateRemote(ctx, master, options)
+			item, err := worktree.CreateRemote(ctx, master, options)
 
-			return createdMsg{item: item, id: id, err: err}
+			return createdMsg{item: item, err: err}
 		})
 	}
 
 	options.Directory = worktree.ExpandHome(options.Directory)
 	if !filepath.IsAbs(options.Directory) {
-		options.Directory = filepath.Join(m.source, options.Directory)
+		options.Directory = filepath.Join(m.localDir, options.Directory)
 	}
 
 	return m.tasks.Track(func() tea.Msg {
-		item, id, err := worktree.Create(ctx, m.root, options)
-		return createdMsg{item: item, id: id, err: err}
+		item, err := worktree.Create(ctx, m.root, options)
+		return createdMsg{item: item, err: err}
 	})
 }
 
@@ -291,8 +293,8 @@ func (m *Model) created(msg createdMsg) tea.Cmd {
 	switch {
 	case msg.err != nil:
 		m.notice = msg.err.Error()
-	case msg.id != "":
-		return func() tea.Msg { return OpenSessionMsg{ID: msg.id} }
+	case msg.item.Session.ID != "":
+		return func() tea.Msg { return OpenSessionMsg{ID: msg.item.Session.ID} }
 	case msg.item.Host != "":
 		m.notice = "Created " + msg.item.Location()
 	default:
@@ -322,24 +324,29 @@ func (m *Model) planRemove(ctx context.Context) tea.Cmd {
 	m.planVersion++
 	m.remove.checking = true
 	m.updateRemovalDetails()
-	item, keep, version := m.remove.item, m.remove.keepBranch, m.planVersion
+	item, version := m.remove.item, m.planVersion
 
-	return func() tea.Msg {
-		if item.Host != "" {
-			master, err := agents.RemoteMaster(ctx, item.Host)
-			if err != nil {
-				return plannedMsg{version: version, err: err}
-			}
+	action := worktree.DeleteMerged
+	if m.remove.keepBranch {
+		action = worktree.KeepBranch
+	}
 
-			plan, err := worktree.PlanRemoteRemoval(ctx, master, item, keep)
-
-			return plannedMsg{plan: plan, version: version, err: err}
+	return m.tasks.Track(func() tea.Msg {
+		msg := plannedMsg{version: version}
+		if item.Host == "" {
+			msg.plan, msg.err = worktree.PlanRemoval(ctx, item, action)
+			return msg
 		}
 
-		plan, err := worktree.PlanRemoval(ctx, item, keep)
+		master, err := agents.RemoteMaster(ctx, item.Host)
+		if err != nil {
+			return plannedMsg{version: version, err: err}
+		}
 
-		return plannedMsg{plan: plan, version: version, err: err}
-	}
+		msg.plan, msg.err = worktree.PlanRemoteRemoval(ctx, master, item, action)
+
+		return msg
+	})
 }
 
 func (m *Model) removeKey(ctx context.Context, msg tea.KeyPressMsg) tea.Cmd {
@@ -384,14 +391,19 @@ func (m *Model) updateRemovalDetails() {
 func (m *Model) removed(msg removedMsg) tea.Cmd {
 	m.remove = nil
 
-	m.notice = "Removed " + msg.plan.Worktree.Name
+	item := msg.plan.Worktree
+
+	m.notice = "Removed " + item.Name
 	switch {
 	case msg.err != nil:
 		m.notice = msg.err.Error()
-	case msg.plan.Worktree.Host != "":
-		m.notice = "Removed " + msg.plan.Worktree.Location()
-	case m.source == msg.plan.Worktree.Path || strings.HasPrefix(m.source, msg.plan.Worktree.Path+string(filepath.Separator)):
-		m.source = msg.plan.MainPath
+	case item.Host != "":
+		m.notice = "Removed " + item.Location()
+		if m.remoteOrigin.Location() == item.Location() {
+			m.remoteOrigin.Path = msg.plan.MainPath
+		}
+	case m.localDir == item.Path || strings.HasPrefix(m.localDir, item.Path+string(filepath.Separator)):
+		m.localDir = msg.plan.MainPath
 	}
 
 	return m.Reload("")

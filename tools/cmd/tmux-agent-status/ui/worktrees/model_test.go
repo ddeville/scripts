@@ -7,9 +7,35 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/ddeville/scripts/tools/internal/sshmux"
+	"github.com/ddeville/scripts/tools/internal/tmux"
 	"github.com/ddeville/scripts/tools/internal/tui"
 	"github.com/ddeville/scripts/tools/internal/worktree"
 )
+
+func TestCreateFromRemoteRepoDuringDiscovery(t *testing.T) {
+	t.Setenv(tmux.RemoteEnv, `{"host":"devbox","path":"/src/api","name":"api","connection":"project"}`)
+	m := New(t.TempDir(), "/local", &tui.Tasks{})
+	m.SetSize(100, 24)
+
+	// The repo itself has no worktree row. The first result is local.
+	local := worktree.Info{Repo: "api", Name: "side", Path: "/local/api/side"}
+	other := worktree.Info{Repo: "api", Name: "other", Path: "/local/api/other"}
+	m.Update(t.Context(), treeLoadedMsg{items: []worktree.Info{local, other}})
+	m.BeginCreate("", false, true)
+
+	if m.create.host != "devbox" || m.create.inputs[1].Value() != "/src/api" {
+		t.Fatalf("create would run in %s:%s", m.create.host, m.create.inputs[1].Value())
+	}
+
+	// Explicit navigation takes precedence over the originating workspace.
+	m.Update(t.Context(), tea.KeyPressMsg{Code: tea.KeyEsc})
+	m.Update(t.Context(), tea.KeyPressMsg{Code: tea.KeyDown})
+	m.BeginCreate("", false, true)
+
+	if m.create.host != "" || m.create.inputs[1].Value() != other.Path {
+		t.Fatalf("ignored local selection, got %s:%s", m.create.host, m.create.inputs[1].Value())
+	}
+}
 
 func TestRemoteSelectionDuringRefresh(t *testing.T) {
 	t.Parallel()

@@ -25,7 +25,8 @@ import (
 type Model struct {
 	Panel                  panel.Model
 	tasks                  *tui.Tasks
-	root, source           string
+	root, localDir         string
+	remoteOrigin           worktree.Info
 	width, rows            int
 	byHost                 map[string][]worktree.Info // The empty host is local.
 	treeGeneration         uint64
@@ -48,7 +49,7 @@ type OpenSessionMsg struct{ ID string }
 
 // New discovers worktrees before asynchronous status collection begins.
 func New(root, source string, tasks *tui.Tasks) Model {
-	m := Model{Panel: panel.New(), tasks: tasks, root: root, source: source}
+	m := Model{Panel: panel.New(), tasks: tasks, root: root, localDir: source}
 
 	items, err := worktree.Discover(root)
 	if err != nil {
@@ -59,8 +60,10 @@ func New(root, source string, tasks *tui.Tasks) Model {
 	m.updateTreeList("")
 
 	if w := remote.ParseWorkspace(os.Getenv(tmux.RemoteEnv)); w.Host != "" {
-		origin := worktree.Info{Host: w.Host, Path: w.Path}
-		m.preferred = origin.Location()
+		m.remoteOrigin = worktree.Info{Host: w.Host, Path: w.Path}
+		m.preferred = m.remoteOrigin.Location()
+
+		return m
 	}
 
 	for _, item := range items {

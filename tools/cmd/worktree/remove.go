@@ -27,18 +27,19 @@ func removeCommand(options *settings) *cobra.Command {
 		Short:   "Remove a clean worktree, its merged branch, and matching tmux sessions",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			switch branchAction {
-			case "delete-merged", "keep", "force-delete":
+			action := worktree.BranchAction(branchAction)
+			switch action {
+			case worktree.DeleteMerged, worktree.KeepBranch, worktree.ForceDelete:
 			default:
 				return fmt.Errorf("%w, got %q", errInvalidBranchAction, branchAction)
 			}
 
 			if asJSON {
-				if !filepath.IsAbs(target(args)) || branchAction == "force-delete" || dryRun == yes {
-					return fmt.Errorf("%w: --json requires an absolute path and --dry-run or --yes, and does not support force-delete", os.ErrInvalid)
+				if !filepath.IsAbs(target(args)) || dryRun == yes {
+					return fmt.Errorf("%w: --json requires an absolute path and --dry-run or --yes", os.ErrInvalid)
 				}
 
-				if err := worktree.ServeRemoval(cmd.Context(), target(args), branchAction == "keep", yes, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
+				if err := worktree.ServeRemoval(cmd.Context(), target(args), action, yes, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
 					return fmt.Errorf("remove worktree: %w", err)
 				}
 
@@ -50,7 +51,7 @@ func removeCommand(options *settings) *cobra.Command {
 				return fmt.Errorf("resolve worktree: %w", err)
 			}
 
-			plan, err := worktree.PlanRemovalWithBranchOptions(cmd.Context(), item, branchAction == "keep", branchAction == "force-delete")
+			plan, err := worktree.PlanRemoval(cmd.Context(), item, action)
 			if err != nil {
 				return fmt.Errorf("plan removal: %w", err)
 			}
@@ -60,7 +61,7 @@ func removeCommand(options *settings) *cobra.Command {
 			switch {
 			case plan.KeptBranch != "":
 				cmd.Printf("Keep branch: %s\n", display(plan.KeptBranch))
-			case plan.Branch != "" && branchAction == "force-delete":
+			case plan.Branch != "" && action == worktree.ForceDelete:
 				cmd.Printf("Force-delete branch: %s\n", display(plan.Branch))
 			case plan.Branch != "":
 				cmd.Printf("Delete branch: %s\n", display(plan.Branch))
@@ -112,7 +113,7 @@ func removeCommand(options *settings) *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&options.directory, "directory", "C", options.directory, "source repository or current worktree")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "skip the confirmation prompt")
-	cmd.Flags().StringVar(&branchAction, "branch", "delete-merged", "local branch action (delete-merged, keep, or force-delete)")
+	cmd.Flags().StringVar(&branchAction, "branch", string(worktree.DeleteMerged), "local branch action (delete-merged, keep, or force-delete)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "read a picker request on stdin and return its removal plan as JSON")
 

@@ -60,6 +60,41 @@ func Dial(ctx context.Context) (*Client, error) {
 	return &Client{BridgeService: NewBridgeClient(client), Closer: client}, nil
 }
 
+// OpenWorkspace asks the originating pane to open a session on its workstation.
+// A nil thread resumes, an empty thread opens the fork picker.
+func OpenWorkspace(ctx context.Context, path string, fork *string, switchClient bool) (string, error) {
+	client, err := Dial(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = client.Close() }()
+
+	reply, err := client.OpenWorkspace(ctx, &OpenWorkspaceRequest{
+		Path: path, ForkThreadId: fork, SwitchClient: switchClient,
+	})
+	if err != nil {
+		return "", fmt.Errorf("open workstation session: %w", err)
+	}
+
+	return reply.GetSessionId(), nil
+}
+
+// TerminalPrefixes asks the workstation which workspaces belong to this checkout.
+func TerminalPrefixes(ctx context.Context, path string) ([]string, error) {
+	client, err := Dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	reply, err := client.LookupWorkspace(ctx, &LookupWorkspaceRequest{Path: path})
+	if err != nil {
+		return nil, fmt.Errorf("look up workstation sessions: %w", err)
+	}
+
+	return reply.GetTerminalPrefixes(), nil
+}
+
 // Listen serves the workstation end until the pane closes the returned server.
 func Listen(ctx context.Context, path string, service BridgeService) (io.Closer, error) {
 	server, err := ttrpc.NewServer(ttrpc.WithServerHandshaker(handshaker{}))

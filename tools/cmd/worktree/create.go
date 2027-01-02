@@ -57,14 +57,13 @@ func createCommand(options *settings) *cobra.Command {
 
 			var (
 				item worktree.Info
-				id   string
 				err  error
 			)
 
 			if onHost {
-				item, id, err = worktree.CreateOnHost(cmd.Context(), host, options.root, request)
+				item, err = worktree.CreateOnHost(cmd.Context(), host, options.root, request)
 			} else {
-				item, id, err = worktree.Create(cmd.Context(), options.root, request)
+				item, err = worktree.Create(cmd.Context(), options.root, request)
 			}
 
 			if err != nil {
@@ -72,14 +71,13 @@ func createCommand(options *settings) *cobra.Command {
 			}
 
 			if bridged {
-				id, err = openOnWorkstation(cmd.Context(), item.Path, &thread, !noSwitch && !asJSON)
+				item.Session.ID, err = bridge.OpenWorkspace(cmd.Context(), item.Path, &thread, !noSwitch && !asJSON)
 				if err != nil {
 					return fmt.Errorf("worktree created at %s, but session setup failed: %w", item.Path, err)
 				}
 			}
 
 			if asJSON {
-				item.Session.ID = id
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(item); err != nil {
 					return fmt.Errorf("write worktree: %w", err)
 				}
@@ -93,7 +91,7 @@ func createCommand(options *settings) *cobra.Command {
 				return nil
 			}
 
-			return tmux.SwitchSession(cmd.Context(), id, "")
+			return tmux.SwitchSession(cmd.Context(), item.Session.ID, "")
 		},
 	}
 	flags := cmd.Flags()
