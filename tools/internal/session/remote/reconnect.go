@@ -51,13 +51,16 @@ func (p pane) reconnect(ctx context.Context) error {
 			return err
 		case err == nil:
 			opened := false
-			err = p.attach(ctx, zmx.Attach(p.target.Terminal, ""), func() {
+			startup := m.startup
+			startup.ready = func() {
 				opened = true
 
 				m.close()
 
 				_ = p.target.EndReconnect(ctx)
-			})
+			}
+
+			err = p.attach(ctx, zmx.Attach(p.target.Terminal, ""), startup)
 
 			m.close()
 
