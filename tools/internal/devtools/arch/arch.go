@@ -12,16 +12,27 @@ type Names struct {
 	Linux string
 }
 
+// Supported lists the Linux targets for a complete tool lockfile.
+func Supported() []Names {
+	return []Names{
+		{Go: "amd64", Linux: "x86_64"},
+		{Go: "arm64", Linux: "aarch64"},
+	}
+}
+
 // Parse accepts Go, uname and common release asset names.
 func Parse(name string) (Names, error) {
-	switch name {
-	case "amd64", "x86_64", "x64":
-		return Names{Go: "amd64", Linux: "x86_64"}, nil
-	case "arm64", "aarch64":
-		return Names{Go: "arm64", Linux: "aarch64"}, nil
-	default:
-		return Names{}, fmt.Errorf("%w: unsupported architecture %q", os.ErrInvalid, name)
+	if name == "x64" {
+		name = "amd64"
 	}
+
+	for _, a := range Supported() {
+		if name == a.Go || name == a.Linux {
+			return a, nil
+		}
+	}
+
+	return Names{}, fmt.Errorf("%w: unsupported architecture %q", os.ErrInvalid, name)
 }
 
 // Pick selects an upstream-specific spelling or build variant.

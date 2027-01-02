@@ -35,66 +35,58 @@ func New() (*Downloader, error) {
 	}, nil
 }
 
-// Artifact identifies a release and its local cache path.
-type Artifact struct {
-	Receipt devtools.Receipt
-	Version string
-	Path    string
-	url     string
+// Release pins one upstream tag and its SHA-256 digest for each Linux GOARCH.
+type Release struct {
+	Tag     string            `yaml:"tag"`
+	Digests map[string]string `yaml:",inline"`
 }
 
-// Resolve reads release metadata so an up-to-date installation can skip the download.
-func (d *Downloader) Resolve(ctx context.Context, t tool.Spec) (Artifact, error) {
-	r, err := d.latest(ctx, t)
-	if err != nil {
-		return Artifact{}, fmt.Errorf("resolve %s: %w", t.Name, err)
+// Receipt selects and validates the artifact for the target machine.
+func (r Release) Receipt(t tool.Spec) (devtools.Receipt, error) {
+	pin := devtools.Receipt{Tag: r.Tag, Digest: r.Digests[t.GOARCH]}
+	if _, err := t.Version(pin); err != nil {
+		return devtools.Receipt{}, fmt.Errorf("%s/%s: %w", t.Name, t.GOARCH, err)
 	}
 
-	version, err := t.Version(r)
-	if err != nil {
-		return Artifact{}, fmt.Errorf("validate %s release: %w", t.Name, err)
-	}
-
-	return Artifact{
-		Receipt: r,
-		Version: version,
-		Path:    filepath.Join(d.Cache, "linux-"+t.GOARCH, t.Name, strings.TrimPrefix(r.Digest, "sha256:")),
-		url:     "https://github.com/" + t.Repo + "/releases/download/" + r.Tag + "/" + t.Asset(r.Tag),
-	}, nil
+	return pin, nil
 }
 
-// Fetch reuses a verified cache entry or downloads the release.
-func (d *Downloader) Fetch(ctx context.Context, a Artifact) error {
-	cached, err := os.Open(a.Path) // #nosec G304 -- Filename is the validated SHA-256 hex digest.
+// Fetch returns a verified cache entry or downloads the pinned artifact.
+func (d *Downloader) Fetch(ctx context.Context, t tool.Spec, pin devtools.Receipt) (string, error) {
+	path := filepath.Join(d.Cache, "linux-"+t.GOARCH, t.Name, strings.TrimPrefix(pin.Digest, "sha256:"))
+
+	cached, err := os.Open(path) // #nosec G304 -- Filename is the validated SHA-256 hex digest.
 	if err == nil {
-		err = a.Receipt.Verify(cached, io.Discard)
+		err = pin.Verify(cached, io.Discard)
 		_ = cached.Close()
 
 		if err == nil {
-			return nil
+			return path, nil
 		}
 	}
 
-	body, err := d.get(ctx, a.url)
+	url := "https://github.com/" + t.Repo + "/releases/download/" + pin.Tag + "/" + t.Asset(pin.Tag)
+
+	body, err := d.get(ctx, url)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = body.Close() }()
 
-	if err := a.Receipt.SaveArtifact(a.Path, body); err != nil {
-		return fmt.Errorf("download %s: %w", a.url, err)
+	if err := pin.SaveArtifact(path, body); err != nil {
+		return "", fmt.Errorf("download %s: %w", url, err)
 	}
 
-	return nil
+	return path, nil
 }
 
 // PruneCache removes older downloads after a successful install.
-func (a Artifact) PruneCache() {
-	dir := filepath.Dir(a.Path)
+func PruneCache(path string) {
+	dir := filepath.Dir(path)
 
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
-		if entry.Name() != filepath.Base(a.Path) && entry.Type().IsRegular() && devtools.ValidDigest("sha256:"+entry.Name()) {
+		if entry.Name() != filepath.Base(path) && entry.Type().IsRegular() && devtools.ValidDigest("sha256:"+entry.Name()) {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
@@ -119,10 +111,11 @@ func (d *Downloader) get(ctx context.Context, url string) (io.ReadCloser, error)
 	return resp.Body, nil
 }
 
-func (d *Downloader) latest(ctx context.Context, t tool.Spec) (devtools.Receipt, error) {
-	body, err := d.get(ctx, "https://api.github.com/repos/"+t.Repo+"/releases/latest")
+// Latest resolves every architecture of one tool from the same GitHub release.
+func (d *Downloader) Latest(ctx context.Context, variants []tool.Spec) (Release, error) {
+	body, err := d.get(ctx, "https://api.github.com/repos/"+variants[0].Repo+"/releases/latest")
 	if err != nil {
-		return devtools.Receipt{}, err
+		return Release{}, err
 	}
 	defer func() { _ = body.Close() }()
 
@@ -135,19 +128,24 @@ func (d *Downloader) latest(ctx context.Context, t tool.Spec) (devtools.Receipt,
 	}
 
 	if err := json.NewDecoder(io.LimitReader(body, 4<<20)).Decode(&data); err != nil {
-		return devtools.Receipt{}, fmt.Errorf("decode latest release: %w", err)
+		return Release{}, fmt.Errorf("decode latest release: %w", err)
 	}
 
-	r := devtools.Receipt{Tag: data.Tag}
-	name := t.Asset(r.Tag)
+	r := Release{Tag: data.Tag, Digests: make(map[string]string)}
+	for _, t := range variants {
+		name := t.Asset(r.Tag)
 
-	for _, asset := range data.Assets {
-		if asset.Name == name {
-			r.Digest = asset.Digest
+		for _, asset := range data.Assets {
+			if asset.Name == name {
+				r.Digests[t.GOARCH] = asset.Digest
+				break
+			}
+		}
 
-			return r, nil
+		if _, err := r.Receipt(t); err != nil {
+			return Release{}, fmt.Errorf("%s %s asset %s: %w", t.Repo, r.Tag, name, err)
 		}
 	}
 
-	return devtools.Receipt{}, fmt.Errorf("%w: %s %s has no %s", tool.ErrRelease, t.Repo, r.Tag, name)
+	return r, nil
 }

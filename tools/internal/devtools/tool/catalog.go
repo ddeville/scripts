@@ -18,6 +18,19 @@ type Spec struct {
 	TagPrefix   string
 }
 
+// Variants groups each tool's release assets across all supported architectures.
+func Variants() map[string][]Spec {
+	tools := make(map[string][]Spec)
+
+	for _, cpu := range arch.Supported() {
+		for _, t := range Catalog(cpu) {
+			tools[t.Name] = append(tools[t.Name], t)
+		}
+	}
+
+	return tools
+}
+
 // Catalog selects release assets for the target machine.
 func Catalog(a arch.Names) []Spec {
 	tools := []Spec{

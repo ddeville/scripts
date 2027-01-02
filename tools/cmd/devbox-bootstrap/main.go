@@ -4,6 +4,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -29,18 +30,22 @@ func command() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "devbox-bootstrap",
 		Short: "Manage core Linux tools and profile configurations",
-		Example: `  devbox-bootstrap install --profile local
+		Example: `  devbox-bootstrap lock
+  devbox-bootstrap lock codex fish
+  devbox-bootstrap install --profile local
   devbox-bootstrap install --profile remote --host devbox
-  devbox-bootstrap check nvim codex
-  devbox-bootstrap update`,
+  devbox-bootstrap check nvim codex`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
 	cmd.SetOut(os.Stdout)
+
+	variants := tool.Variants()
+	names := slices.Sorted(maps.Keys(variants))
 	cmd.AddCommand(
-		packageCommand("check", "Check installed tools and configurations without contacting GitHub", options{check: true}),
-		packageCommand("install", "Install or repair tools and apply profile configurations", options{}),
-		packageCommand("update", "Update tools to stable releases and apply profile configurations", options{update: true}),
+		lockCommand(names, variants),
+		packageCommand("check", "Check installed tools against the lockfile and verify configurations", names, options{check: true}),
+		packageCommand("install", "Install locked tools and apply profile configurations", names, options{}),
 	)
 
 	return cmd
@@ -50,35 +55,17 @@ var errIncomplete = errors.New("some installations need attention")
 
 type options struct {
 	profile, host string
-	check, update bool
+	check         bool
 }
 
-func packageCommand(name, description string, opts options) *cobra.Command {
-	cpu, archErr := arch.Parse(runtime.GOARCH)
-	tools := tool.Catalog(cpu)
-
-	names := make([]string, 0, len(tools))
-	for _, t := range tools {
-		names = append(names, t.Name)
-	}
-
-	selection := "Without a profile or tool names, select all tools."
-
-	if opts.update {
-		selection = "Without a profile or tool names, update only tools managed by devbox-bootstrap."
-	}
-
+func packageCommand(name, description string, names []string, opts options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:       name + " [tool...]",
 		Short:     description,
-		Long:      description + ". " + selection + "\n\nTools: " + strings.Join(names, ", "),
+		Long:      description + ". Without a profile or tool names, select all tools.\n\nTools: " + strings.Join(names, ", "),
 		ValidArgs: names,
 		Args:      cobra.OnlyValidArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if archErr != nil {
-				return fmt.Errorf("detect architecture: %w", archErr)
-			}
-
 			home, err := os.UserHomeDir()
 			if err != nil {
 				return fmt.Errorf("find home: %w", err)
@@ -100,6 +87,11 @@ func packageCommand(name, description string, opts options) *cobra.Command {
 				return fmt.Errorf("%w: local installation requires Linux", os.ErrInvalid)
 			}
 
+			cpu, err := arch.Parse(runtime.GOARCH)
+			if err != nil {
+				return fmt.Errorf("detect architecture: %w", err)
+			}
+
 			i := installer{home: home}
 
 			return i.runProfile(cmd, cpu, p, opts)
@@ -112,16 +104,6 @@ func packageCommand(name, description string, opts options) *cobra.Command {
 }
 
 func (i *installer) runProfile(cmd *cobra.Command, target arch.Names, p profile, opts options) error {
-	tools := tool.Catalog(target)
-
-	if p.empty() && opts.update {
-		p.Tools = i.managedTools(tools)
-		if len(p.Tools) == 0 {
-			cmd.Println("No managed tools to update.")
-			return nil
-		}
-	}
-
 	ctx := cmd.Context()
 
 	type task struct {
@@ -131,9 +113,28 @@ func (i *installer) runProfile(cmd *cobra.Command, target arch.Names, p profile,
 
 	var tasks []task
 
-	for _, t := range tools {
-		if p.empty() || slices.Contains(p.Tools, t.Name) {
-			tasks = append(tasks, task{t.Name, func() (string, error) { return i.runTool(ctx, t, opts) }})
+	if p.empty() || len(p.Tools) > 0 {
+		lock, err := readLock(i.home)
+		if err != nil {
+			return err
+		}
+
+		for _, t := range tool.Catalog(target) {
+			if !p.empty() && !slices.Contains(p.Tools, t.Name) {
+				continue
+			}
+
+			release, ok := lock.tools[t.Name]
+			if !ok {
+				return fmt.Errorf("%w: %s has no pin for %s, run devbox-bootstrap lock", os.ErrNotExist, lock.path, t.Name)
+			}
+
+			pin, err := release.Receipt(t)
+			if err != nil {
+				return fmt.Errorf("%s: invalid pin for %w", lock.path, err)
+			}
+
+			tasks = append(tasks, task{t.Name, func() (string, error) { return i.runTool(ctx, t, pin, opts) }})
 		}
 	}
 
